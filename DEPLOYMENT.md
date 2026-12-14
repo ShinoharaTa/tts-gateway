@@ -177,6 +177,7 @@ stdout（`debug`・`info`）と stderr（`warn`・`error`）に JSON を 1 件 1
 | HTTPS | アプリは TLS もリダイレクトもしない。Cloudflare / Traefik に任せる。絶対 URL を作らないので `X-Forwarded-Proto` は不要 |
 | Cookie・セッション | 使っていない。設定画面はトークンをブラウザの `localStorage` に保存する |
 | WebSocket・SSE | 使っていない（設定画面は 1 秒ごとのポーリング） |
+| MCP（`POST /mcp`） | 普通の POST と JSON 応答だけ（SSE・セッション・GET の常時接続を使わない）なので、Traefik 側に追加の設定は要らない。Host・Origin・トークンの規則はほかの API と同じ |
 | Webhook・外部からの呼び出し | なし |
 | 応答時間 | 合成は最長 `TTS_TIMEOUT_SEC`（既定 60 秒）。Cloudflare の上限（100 秒）に収まる |
 | CSRF 対策 | `Origin` のホスト名が `TTS_ALLOWED_HOSTS` に無い書き込みは 403。公開ホスト名を入れてあれば設定画面は動く |

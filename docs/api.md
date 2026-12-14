@@ -89,11 +89,21 @@
       ],
       "options": ["emotion", "change", "strength", "speed", "pitch", "latin", "numbers", "accentDict", "accentSettings"],
       "emotions": ["neutral", "happy", "sad", "angry", "apologetic"],
-      "curves": ["ease", "linear", "fast-start", "late-surge", "switch", "steps", "hill", "valley", "wave"]
+      "curves": ["ease", "linear", "fast-start", "late-surge", "switch", "steps", "hill", "valley", "wave"],
+      "capabilities": {
+        "emotions": ["neutral", "happy", "sad", "angry", "apologetic"],
+        "emotionMix": true,
+        "emotionStrength": { "min": 0, "max": 2, "default": 1 },
+        "speed": { "min": 0.5, "max": 1.5, "default": 1 },
+        "pitch": { "min": -6, "max": 12, "default": 0 }
+      }
     }
   ]
 }
 ```
+
+`capabilities` は `/v1/synthesize` の共通フィールド（`emotion`・`emotionStrength`・`speed`・`pitch`）への対応と範囲。
+`emotions` は `emotion` に使える感情名、`emotionMix` は比率のオブジェクトで混ぜられるか。対応しない項目は `null`。
 
 ## POST /v1/synthesize
 
@@ -119,7 +129,18 @@
 | `dictionary` | boolean | `true` | 読み辞書（英字 → カタカナ）を通す |
 | `readings` | object | `{}` | この要求だけの読み辞書の追加・上書き。`{ "Foo": "フー" }`。最大 200 語。読みはカタカナ。語・読みはそれぞれ 100 字まで（超えたら 400、`field` は `readings.<語>`） |
 | `cache` | boolean | `true` | `false` でキャッシュを読まず書かない |
+| `emotion` | string / object | `neutral` | 感情。`"happy"` か比率の `{ "happy": 70, "neutral": 30 }`（`"happy"` は `{ "happy": 100 }` と同じ）。使える名前は `capabilities.emotions` |
+| `emotionStrength` | number | `1` | 抑揚の強さ（1 = 標準）。範囲は `capabilities.emotionStrength` |
+| `speed` | number | `1` | 話す速さの倍率（1 = 標準）。範囲は `capabilities.speed` |
+| `pitch` | number | `0` | 声の高さ（半音、0 = 標準）。範囲は `capabilities.pitch` |
 | `zenTts` | object | — | ZEN-TTS 固有のオプション（下表）。`engine` が `zen-tts` 以外なら 400 |
+
+`emotion`・`emotionStrength`・`speed`・`pitch` はエンジンによらない共通フィールドで、検査の段階でエンジン固有のオプションに畳む
+（ZEN-TTS: `emotion` → `zenTts.emotion`、`emotionStrength` → `zenTts.strength`、`speed` → `zenTts.speed`、`pitch` → `zenTts.pitch`）。
+
+- 範囲・感情名の検査は畳んだ後の固有オプションの規則による。400 の `field` は共通側の名前（例 `speed`、`emotion`）。
+- 共通と固有で同じ項目を両方指定したら、値が同じでも 400（例 `{"speed":1.1,"zenTts":{"speed":1.2}}` → `field: speed`、`speed is specified in both speed and zenTts.speed`）。
+- エンジンが対応しない共通フィールドは 400（`<field> is not supported by engine <id>`）。ただし標準値（`emotion: "neutral"`・`emotionStrength: 1`・`speed: 1`・`pitch: 0`）はどのエンジンでも通す。
 
 `zenTts` オブジェクト（ZEN-TTS 1.3.0 の `speak()` のオプションをすべて受ける）:
 
@@ -142,7 +163,7 @@
 ```bash
 curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
   -H 'Content-Type: application/json' \
-  -d '{"text":"GitHub に Claude のコードを push しました。","voice":"marine","format":"mp3","zenTts":{"speed":1.1,"emotion":{"happy":60,"neutral":40}}}' \
+  -d '{"text":"GitHub に Claude のコードを push しました。","voice":"marine","format":"mp3","speed":1.1,"emotion":{"happy":60,"neutral":40}}' \
   -o out.mp3
 ```
 
@@ -171,6 +192,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ## POST /v1/normalize
 
 合成せずに、前処理と読み辞書を通した後の文を返す。リクエストは `/v1/synthesize` と同じ（音声関係のフィールド・`zenTts` などエンジン固有のオプションも無視せず同じ規則で検証する）。
+ただし共通フィールド `emotion`・`emotionStrength`・`speed`・`pitch` は受けない（400 `unknown field`）。速さは `zenTts.speed` で渡す。
 `sentences` は合成と同じ分け方: `maxSentenceChars` とエンジンの上限（ZEN-TTS で `zenTts.speed` < 1 なら `120 × speed` 字）の小さい方で切る。
 
 ```json
@@ -213,6 +235,87 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ```
 
 `version`: 中身（全件）の sha256。`entries` の並びは読み辞書と同じ（NFKC + 小文字にした語の順）。`shadowedByReading` は下の PUT と同じ。
+
+---
+
+## MCP（POST /mcp）
+
+[Model Context Protocol](https://modelcontextprotocol.io/) のサーバー。AI エージェント（Claude Code など）から読みの確認と辞書の検索ができる。
+トランスポートは Streamable HTTP の JSON 応答だけ（SSE は使わない）。
+
+- エンドポイント: `POST /mcp` だけ。`GET`・`DELETE` は 405（`Allow: POST`）。本文は JSON-RPC 2.0 のメッセージ 1 つ（配列のバッチは受けない）。応答は常に `application/json`。
+- ステートレス: セッション ID を発行しない。受け取った `Mcp-Session-Id` は見ない。
+- 認証・接続元・Host・Origin・`Content-Type`（415）・本文の上限（1MB、超えたら 400）は通常の API と同じ。`TTS_TOKEN`・`TTS_ADMIN_TOKEN`・発行した API トークン（`ttsg_…`）で通る。これらの失敗は上の「エラー形式」で返す（JSON-RPC の形にしない）。
+- アクセスログは他の API と同じ 1 行（`path` は `/mcp`）。本文・ツールの引数はログに出さない。
+
+### 対応する版
+
+| 版 | 判定 | 備考 |
+|---|---|---|
+| `2026-07-28`（現行） | `params._meta["io.modelcontextprotocol/protocolVersion"]` がこの版 | `_meta["io.modelcontextprotocol/clientCapabilities"]` も必須。ヘッダ `MCP-Protocol-Version`・`Mcp-Method`（`tools/call` では `Mcp-Name`。`=?base64?…?=` の形は戻して比べる）を本文と突き合わせる。結果に `resultType: "complete"` と `_meta["io.modelcontextprotocol/serverInfo"]` を付ける |
+| `2025-11-25`・`2025-06-18`・`2025-03-26`（旧式） | `_meta` に版が無い | `initialize` で版を決める（要求の `protocolVersion` がこの 3 つのどれかならその版、ほかは `2025-11-25`）。`initialize` を経ていない要求も受ける。ヘッダ `MCP-Protocol-Version` は無いか、この 3 つのどれか |
+
+メソッド:
+
+| メソッド | 版 | 結果 |
+|---|---|---|
+| `server/discover` | 現行 | `supportedVersions`（上の 4 つ）、`capabilities: { tools: {} }`、`ttlMs: 0`、`cacheScope: "private"`、`_meta["io.modelcontextprotocol/serverInfo"]: { name: "tts-gateway", version }` |
+| `initialize` | 旧式 | `protocolVersion`、`capabilities: { tools: {} }`、`serverInfo: { name: "tts-gateway", version }` |
+| `ping` | 旧式 | `{}`（`2026-07-28` では無くなったので 404） |
+| `tools/list` | 両方 | 下の 2 つのツール（現行は `ttlMs: 0`・`cacheScope: "private"` 付き） |
+| `tools/call` | 両方 | 下を参照 |
+| 通知（`id` なし。`notifications/initialized` など） | 両方 | 202、本文なし |
+
+### ツール
+
+結果は `structuredContent`（オブジェクト）と、同じ JSON を文字列にした `content: [{ "type": "text", "text": "…" }]` を返す。どちらのツールも読み取り専用（`annotations: { readOnlyHint: true, openWorldHint: false }`）。
+`inputSchema` は `additionalProperties: false`（知らない引数は検証エラー）。
+
+**`normalize`**: [POST /v1/normalize](#post-v1normalize) と同じ処理。結果も同じ項目（`text`・`spoken`・`sentences`・`hits`・`unknownWords`）。
+
+| 引数 | 型 | 既定 | 内容 |
+|---|---|---|---|
+| `text` | string | 必須 | 読み上げる文（`TTS_MAX_CHARS` まで） |
+| `readings` | `[{ surface, reading }]` | なし | この要求だけに使う読み（登録前の読みを試す）。200 件まで、語・読みはそれぞれ 100 字まで。同じ語は後の方 |
+| `dictionary` | boolean | `true` | 読み辞書を通すか |
+
+**`list_dictionary`**: 読み辞書（[GET /v1/dictionary](#get-v1dictionary) と同じ語）を検索する。
+
+| 引数 | 型 | 既定 | 内容 |
+|---|---|---|---|
+| `kind` | `"reading"` | 必須 | 辞書の種類（今は読み辞書だけ） |
+| `query` | string | なし | `surface` か `reading` に部分一致（NFKC + 大文字小文字を同一視） |
+| `source` | `"builtin"` / `"user"` | なし | 組み込み・ユーザー追加に絞る |
+| `limit` | integer | `100` | 返す件数（1〜500） |
+
+```json
+{ "version": "<sha256>", "total": 1, "entries": [{ "surface": "GitHub", "reading": "ギットハブ", "source": "builtin" }] }
+```
+
+`total` は絞り込んだ後、`limit` で切る前の件数。
+
+### エラー
+
+| 場合 | HTTP | JSON-RPC の code |
+|---|---|---|
+| 本文が JSON として読めない（空を含む） | 400 | `-32700` |
+| バッチ（配列）・JSON-RPC の形でない（`jsonrpc` が `"2.0"` でない、`method` が無い、`id` が `null`、`params` がオブジェクトでない など） | 400 | `-32600` |
+| 現行: ヘッダの欠落・本文との不一致 | 400 | `-32020` |
+| 対応しない版（`_meta` の版、または旧式の `MCP-Protocol-Version`） | 400 | `-32022`（`data: { supported, requested }`） |
+| 現行: `_meta` の `clientCapabilities` が無い、ヘッダが `2026-07-28` なのに `_meta` に版が無い | 400 | `-32602` |
+| 未知のメソッド | 現行 404 / 旧式 200 | `-32601` |
+| 未知のツール・`arguments` がオブジェクトでない | 200 | `-32602` |
+| 内部エラー（詳細はログだけ） | 500 | `-32603` |
+
+ツールの引数の検証エラー（通常の API の 4xx に当たるもの）は JSON-RPC のエラーにせず、HTTP 200 の結果で返す:
+
+```json
+{
+  "content": [{ "type": "text", "text": "text is required" }],
+  "structuredContent": { "error": { "code": "invalid_request", "message": "text is required", "field": "text" } },
+  "isError": true
+}
+```
 
 ---
 
@@ -486,6 +589,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ## キャッシュ
 
 キーは sha256(エンジン id・版、声 id とモデルの sha256、前処理・辞書を通した後の文、音声に効くすべてのパラメータ、出力形式)。
+共通フィールド（`emotion`・`emotionStrength`・`speed`・`pitch`）は固有オプションに畳んでからキーを作る。`{"speed":1.1}` と `{"zenTts":{"speed":1.1}}`、`{"emotion":"happy"}` と `{"zenTts":{"emotion":{"happy":100}}}` は同じキー。
 辞書を変えても、その文の読みが変わらなければヒットする。保存先 `TTS_CACHE_DIR`（既定 `~/.cache/tts-gateway/audio`）。
 `cacheMaxMB` を超えたら最終アクセスの古い順に消す。`cacheTtlDays` を過ぎたものも消す。
 キャッシュに当たった要求は、ffmpeg が無くても 200 を返す。

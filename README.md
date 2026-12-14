@@ -54,7 +54,8 @@ const res = await fetch('http://127.0.0.1:8710/v1/synthesize', {
     text: '本日はご来店いただき、ありがとうございます。',
     voice: 'marine',
     format: 'opus',
-    zenTts: { emotion: { happy: 70, neutral: 30 }, speed: 1.1 },
+    emotion: { happy: 70, neutral: 30 },
+    speed: 1.1,
   }),
 });
 if (!res.ok) throw new Error((await res.json()).error.message);
@@ -71,6 +72,16 @@ Main endpoints:
 | `GET /healthz` | Health check |
 
 Full reference: [docs/api.md](docs/api.md) and [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
+
+### Using it from an AI agent (MCP)
+
+`POST /mcp` is an MCP server (Streamable HTTP). It has two read-only tools: `normalize` (check how a text will be read) and `list_dictionary` (search the reading dictionary). To add it to Claude Code:
+
+```sh
+claude mcp add --transport http tts-gateway https://<your-host>/mcp --header "Authorization: Bearer <token>"
+```
+
+Any token that works for the regular API works here, including issued API tokens. See the MCP section of [docs/api.md](docs/api.md#mcppost-mcp).
 
 ## Admin page
 

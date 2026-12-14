@@ -54,7 +54,8 @@ const res = await fetch('http://127.0.0.1:8710/v1/synthesize', {
     text: '本日はご来店いただき、ありがとうございます。',
     voice: 'marine',
     format: 'opus',
-    zenTts: { emotion: { happy: 70, neutral: 30 }, speed: 1.1 },
+    emotion: { happy: 70, neutral: 30 },
+    speed: 1.1,
   }),
 });
 if (!res.ok) throw new Error((await res.json()).error.message);
@@ -71,6 +72,16 @@ const audio = new Uint8Array(await res.arrayBuffer());
 | `GET /healthz` | 死活確認 |
 
 詳しい仕様は [docs/api.md](docs/api.md) と [openapi.yaml](openapi.yaml)（OpenAPI 3.1）にあります。
+
+### AI エージェントから使う（MCP）
+
+`POST /mcp` は MCP サーバー（Streamable HTTP）です。読み取り専用のツールが 2 つあります: `normalize`（文がどう読まれるかの確認）と `list_dictionary`（読み辞書の検索）。Claude Code に足す例:
+
+```sh
+claude mcp add --transport http tts-gateway https://<your-host>/mcp --header "Authorization: Bearer <token>"
+```
+
+通常の API に使えるトークン（発行した API トークンを含む）がそのまま使えます。詳しくは [docs/api.md](docs/api.md#mcppost-mcp) の「MCP」の節を見てください。
 
 ## 設定画面
 

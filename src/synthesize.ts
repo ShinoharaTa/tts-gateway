@@ -257,17 +257,19 @@ export class Synthesizer {
     this.d = deps;
   }
 
-  validate(raw: unknown): SynthRequest {
+  /** voiceParams: 共通フィールド emotion・emotionStrength・speed・pitch を受けるか（/v1/normalize は受けない） */
+  validate(raw: unknown, voiceParams = true): SynthRequest {
     return validateSynthRequest(raw, {
       engines: this.d.engines,
       defaultEngine: this.d.settings.get().defaultEngine,
       maxChars: this.d.maxChars,
+      voiceParams,
     });
   }
 
   /** POST /v1/normalize */
   normalize(raw: unknown): Prepared & { text: string } {
-    const req = this.validate(raw);
+    const req = this.validate(raw, false);
     const limit = this.d.engines.get(req.engine)!.sentenceCharLimit?.(req.options) ?? Infinity;
     const p = prepareText({ ...req, maxSentenceChars: Math.min(req.maxSentenceChars, limit) }, this.d.dictionary, this.d.maxChars);
     return { text: req.text, ...p };
