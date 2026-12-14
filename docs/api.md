@@ -201,11 +201,17 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
   "spoken": "ギットハブ に クロード のコードを プッシュ しました。",
   "sentences": ["ギットハブ に クロード のコードを プッシュ しました。"],
   "hits": [{ "surface": "github", "reading": "ギットハブ" }, { "surface": "claude", "reading": "クロード" }, { "surface": "push", "reading": "プッシュ" }],
-  "unknownWords": []
+  "unknownWords": [],
+  "accentHits": []
 }
 ```
 
 `unknownWords`: 辞書に無い、小文字を含む英単語（`[{ "word": "foo", "count": 1 }]`）。辞書に足す候補。
+
+`accentHits`: この文でエンジンに渡るアクセント辞書の語（`[{ "surface": "明日", "reading": "アシタ", "accent": 3, "source": "user" }]`。`accent` は無ければ省く）。
+要求の `zenTts.accentDict` のうち文に含まれるもの（`source: "request"`、要求の順）、続いて保存したアクセント辞書から選んだもの（`source: "user"`、語の順）。
+要求の `accentDict` で文に含まれない語は出さない（エンジンには今までどおり渡る）。`dictionary: false` なら `user` は出ない。ZEN-TTS 以外のエンジンでは `[]`。
+選び方は[アクセント辞書](#アクセント辞書)。MCP の `normalize` には入らない。
 
 ## GET /v1/dictionary
 
@@ -562,7 +568,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ## アクセント辞書
 
 語ごとに、読み（かな）・アクセント型と、エンジン別の細かい設定を登録する（データディレクトリの `accents.json`）。
-**今は保存と管理だけで、合成には使わない**（合成への適用は #50）。
+合成のとき（`/v1/synthesize`）、文に含まれる語をエンジンに渡す（ZEN-TTS では `zenTts.accentDict` に足す）。
 
 | 項目 | 型 | 説明 |
 |---|---|---|
@@ -573,6 +579,16 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 | `zenTts` | object | zen-tts だけが使う細かい形状。`phrase`（`split` / `join`）・`strength`（0〜2）・`contour`（拍ごと、-3〜3 の配列）・`pitch`（-24〜24 の配列）・`length`（0.1〜10 の配列）。範囲は `zenTts.accentDict` の各項目と同じ。未知のキーは 400。空なら省く |
 
 読み辞書との使い分け: カタカナで直せる英字の語は読み辞書、漢字の読み分け・アクセントはアクセント辞書。同じ語を両方に入れない（読み辞書が先に当たり、アクセント辞書の登録は効かない。`shadowedByReading` で分かる）。
+
+合成への適用:
+
+- 対象: `dictionary: true`（既定）の要求だけ。`dictionary: false` なら読み辞書と同じく使わない（要求の `zenTts.accentDict` は効く）。保存した辞書を使うのは ZEN-TTS だけ。
+- 選び方: 前処理と読み辞書を通した後の文（エンジンに渡す文）に `surface` が含まれる語だけを渡す。照合は読み辞書と同じ「同じ語」の規則（NFKC + 大文字小文字を同一視）で、単語境界は見ない部分一致（`ok` は `tokyo` にも当たる）。要求全体の文で 1 回選び、全文に同じ語を渡す。
+- 読み辞書が先に当たる語は、置き換えた後の文に `surface` が残らないので渡らない。
+- 優先順位: 要求の `zenTts.accentDict` → 保存した辞書。同じ語なら要求が勝ち、保存分は渡さない。
+- 件数: `zenTts.accentDict` の上限（100 件）は要求分だけ。保存分は別枠で、選んだ語をすべて渡す。
+- 渡す形: `reading`・`accent` と `zenTts` の各項目を ZEN-TTS の辞書の 1 件にそのまま写す。`note` は渡さない。並びは要求分の後に、保存分を語の順（NFKC + 小文字）。
+- どの語が渡るかは `/v1/normalize` の `accentHits` で分かる。
 
 ## 読み辞書の規則
 
@@ -590,7 +606,9 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 
 キーは sha256(エンジン id・版、声 id とモデルの sha256、前処理・辞書を通した後の文、音声に効くすべてのパラメータ、出力形式)。
 共通フィールド（`emotion`・`emotionStrength`・`speed`・`pitch`）は固有オプションに畳んでからキーを作る。`{"speed":1.1}` と `{"zenTts":{"speed":1.1}}`、`{"emotion":"happy"}` と `{"zenTts":{"emotion":{"happy":100}}}` は同じキー。
-辞書を変えても、その文の読みが変わらなければヒットする。保存先 `TTS_CACHE_DIR`（既定 `~/.cache/tts-gateway/audio`）。
+辞書を変えても、その文の読みが変わらなければヒットする。
+アクセント辞書は、文に含まれる語を足した後のオプションからキーを作る。保存した語を含まない文のキーは、アクセント辞書を変えても変わらない。含む文は、その語の登録・変更・削除でキーが変わる（`note` だけの変更は変わらない）。
+保存先 `TTS_CACHE_DIR`（既定 `~/.cache/tts-gateway/audio`）。
 `cacheMaxMB` を超えたら最終アクセスの古い順に消す。`cacheTtlDays` を過ぎたものも消す。
 キャッシュに当たった要求は、ffmpeg が無くても 200 を返す。
 

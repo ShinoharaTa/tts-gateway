@@ -101,7 +101,7 @@ export const createApp = async (config: Config, o: AppOverrides = {}): Promise<A
   const ffmpeg = new FfmpegProbe(config.ffmpeg);
   await ffmpeg.get();
   const synth = new Synthesizer({
-    engines, registry, settings, cache, queue, dictionary,
+    engines, registry, settings, cache, queue, dictionary, accents,
     maxChars: config.maxChars, timeoutSec: config.timeoutSec, ffmpeg: config.ffmpeg, ffmpegProbe: ffmpeg,
   });
   settings.onChange(() => {
@@ -636,7 +636,7 @@ const routes: Route[] = [
   {
     method: 'POST', re: /^\/v1\/normalize$/, admin: false, auth: true,
     run: async (app, req, res) => {
-      sendJson(res, 200, app.synth.normalize(await readJson(req)));
+      sendJson(res, 200, app.synth.normalizeWithAccents(await readJson(req)));
     },
   },
   {
