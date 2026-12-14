@@ -210,6 +210,26 @@ const tokenMatches = (presented: string | null, token: string): boolean =>
   presented !== null && timingSafeEqual(digest(presented), digest(token));
 
 /**
+ * 管理ルートの判定。TTS_ADMIN_TOKEN（無ければ TTS_TOKEN）。どちらも無ければ通す。scope を渡したら、その scope を持つ有効な発行トークンでも通す
+ * （TTS_TOKEN があるときだけ）。通れば { tokenId }（発行トークンで通ったときだけ id）、通らなければ null
+ */
+const adminAccess = (req: IncomingMessage, app: App, scope?: TokenScope): { tokenId?: string } | null => {
+  const { config } = app;
+  const token = config.adminToken || config.token;
+  if (!token) return {};
+  const presented = bearerOf(req);
+  if (tokenMatches(presented, token)) return {};
+  if (scope && config.token && presented !== null) {
+    const t = app.tokens.verify(presented);
+    if (t !== null && t.scopes.includes(scope)) return { tokenId: t.id };
+  }
+  return null;
+};
+
+/** 辞書を書き換えられる要求か（HTTP の辞書の PUT・DELETE が通る条件と同じ）。MCP の書き込みツールの出し分けに使う */
+const canWriteDictionary = (req: IncomingMessage, app: App): boolean => adminAccess(req, app, 'dictionary:write') !== null;
+
+/**
  * 管理ルートは TTS_ADMIN_TOKEN（無ければ TTS_TOKEN）。scope の付いた管理ルートは、その scope を持つ有効な発行トークンでも通る
  * （TTS_TOKEN があるときだけ）。ほかは TTS_TOKEN があれば必須で、TTS_ADMIN_TOKEN・有効な発行トークンでも通る。
  * 発行トークンで通ったときはその id を返す（アクセスログに付ける）
@@ -219,13 +239,9 @@ const requireAuth = (req: IncomingMessage, app: App, admin: boolean, scope?: Tok
   const presented = bearerOf(req);
   let ok: boolean;
   if (admin) {
-    const token = config.adminToken || config.token;
-    if (!token) return undefined;
-    ok = tokenMatches(presented, token);
-    if (!ok && scope && config.token && presented !== null) {
-      const t = app.tokens.verify(presented);
-      if (t !== null && t.scopes.includes(scope)) return t.id;
-    }
+    const a = adminAccess(req, app, scope);
+    if (a !== null) return a.tokenId;
+    ok = false;
   } else {
     if (!config.token) return undefined;
     const user = tokenMatches(presented, config.token);
@@ -505,10 +521,10 @@ export const deleteAccent = async (app: App, surface: string, meta: ChangeMeta):
 };
 
 /** 読み辞書（組み込み + ユーザー）の読み。キーは surfaceKey */
-const readingMap = (app: App): Map<string, string> => new Map(app.dictionary.toJSON().entries.map(e => [surfaceKey(e.surface), e.reading]));
+export const readingMap = (app: App): Map<string, string> => new Map(app.dictionary.toJSON().entries.map(e => [surfaceKey(e.surface), e.reading]));
 
 /** GET /v1/accents の形。各 entry に、同じ語の読み辞書の読み（shadowedByReading、無ければ null）を付ける */
-const accentsJson = (app: App): { version: string; entries: (AccentEntry & { shadowedByReading: string | null })[] } => {
+export const accentsJson = (app: App): { version: string; entries: (AccentEntry & { shadowedByReading: string | null })[] } => {
   const readings = readingMap(app);
   return {
     version: app.accents.version(),
@@ -658,7 +674,9 @@ const routes: Route[] = [
     method: 'POST', re: /^\/mcp$/, admin: false, auth: true,
     run: async (app, req, res, _m, f) => {
       if (!isJson(req)) throw new ApiError(415, 'unsupported_media_type', 'Content-Type must be application/json');
-      const r = handleMcp(app, await readRaw(req), req.headers, f);
+      // 書き込みツールを出すかは、HTTP の辞書の PUT と同じ判定（actor は通常の認証の tokenId から）
+      const access = canWriteDictionary(req, app) ? 'dictionary:write' : 'read';
+      const r = await handleMcp(app, await readRaw(req), req.headers, access, f);
       if (r.body === undefined) sendEmpty(res, r.status);
       else sendJson(res, r.status, r.body);
     },

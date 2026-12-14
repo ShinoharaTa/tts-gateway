@@ -75,13 +75,13 @@ const audio = new Uint8Array(await res.arrayBuffer());
 
 ### AI エージェントから使う（MCP）
 
-`POST /mcp` は MCP サーバー（Streamable HTTP）です。読み取り専用のツールが 2 つあります: `normalize`（文がどう読まれるかの確認）と `list_dictionary`（読み辞書の検索）。Claude Code に足す例:
+`POST /mcp` は MCP サーバー（Streamable HTTP）です。どのトークンでも、文がどう読まれるかの確認（`normalize`）と読み辞書・アクセント辞書の検索（`list_dictionary`）ができます。辞書を書き換えられるトークンなら、フィードバックを受けて読みやアクセントを直す（`set_reading`・`set_accent`、その削除、変更履歴の確認）こともできます。Claude Code に足す例:
 
 ```sh
 claude mcp add --transport http tts-gateway https://<your-host>/mcp --header "Authorization: Bearer <token>"
 ```
 
-通常の API に使えるトークン（発行した API トークンを含む）がそのまま使えます。詳しくは [docs/api.md](docs/api.md#mcppost-mcp) の「MCP」の節を見てください。
+通常の API に使えるトークン（発行した API トークンを含む）がそのまま使えます。辞書を直すには、設定画面で「辞書の書き込みを許可」にチェックを入れて発行したトークンを使います。詳しくは [docs/api.md](docs/api.md#mcppost-mcp) の「MCP」の節を見てください。
 
 ## 設定画面
 
