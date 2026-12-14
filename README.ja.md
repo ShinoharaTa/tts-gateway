@@ -72,6 +72,16 @@ const audio = new Uint8Array(await res.arrayBuffer());
 
 詳しい仕様は [docs/api.md](docs/api.md) と [openapi.yaml](openapi.yaml)（OpenAPI 3.1）にあります。
 
+### AI エージェントから使う（MCP）
+
+`POST /mcp` は MCP サーバー（Streamable HTTP）です。読み取り専用のツールが 2 つあります: `normalize`（文がどう読まれるかの確認）と `list_dictionary`（読み辞書の検索）。Claude Code に足す例:
+
+```sh
+claude mcp add --transport http tts-gateway https://<your-host>/mcp --header "Authorization: Bearer <token>"
+```
+
+通常の API に使えるトークン（発行した API トークンを含む）がそのまま使えます。詳しくは [docs/api.md](docs/api.md#mcppost-mcp) の「MCP」の節を見てください。
+
 ## 設定画面
 
 `http://<host>:8710/admin/` を開くと、サーバーの状態の確認、声の追加・削除、読み辞書の編集、設定の変更、API トークンの発行、試聴ができます。
