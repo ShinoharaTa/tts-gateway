@@ -105,7 +105,7 @@ const accentOptions = (app: App, raw: unknown): Record<string, unknown> => {
 /** POST /v1/normalize と同じ処理。accents の検査エラーの field・message は zenTts.accentDict ではなく accents にする */
 const normalizeRaw = (app: App, body: Record<string, unknown>, accentsPath: string | null): Record<string, unknown> => {
   try {
-    return app.synth.normalize(body);
+    return app.synth.normalizeWithAccents(body);
   } catch (e) {
     if (accentsPath === null || !(e instanceof ApiError) || e.field === undefined) throw e;
     if (e.field === accentsPath || e.field.startsWith(`${accentsPath}.`) || e.field.startsWith(`${accentsPath}[`))
@@ -138,7 +138,7 @@ const runNormalize = ({ app }: ToolCtx, args: Record<string, unknown>): Record<s
 };
 
 /** 例文を今の辞書で normalize した結果 */
-const tryContext = (app: App, context: string): Record<string, unknown> => app.synth.normalize({ text: context });
+const tryContext = (app: App, context: string): Record<string, unknown> => app.synth.normalizeWithAccents({ text: context });
 
 const runListDictionary = ({ app }: ToolCtx, args: Record<string, unknown>): Record<string, unknown> => {
   checkKeys(args, ['kind', 'query', 'source', 'limit']);

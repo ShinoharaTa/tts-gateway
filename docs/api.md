@@ -211,7 +211,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 `accentHits`: この文でエンジンに渡るアクセント辞書の語（`[{ "surface": "明日", "reading": "アシタ", "accent": 3, "source": "user" }]`。`accent` は無ければ省く）。
 要求の `zenTts.accentDict` のうち文に含まれるもの（`source: "request"`、要求の順）、続いて保存したアクセント辞書から選んだもの（`source: "user"`、語の順）。
 要求の `accentDict` で文に含まれない語は出さない（エンジンには今までどおり渡る）。`dictionary: false` なら `user` は出ない。ZEN-TTS 以外のエンジンでは `[]`。
-選び方は[アクセント辞書](#アクセント辞書)。MCP の `normalize` には入らない。
+選び方は[アクセント辞書](#アクセント辞書)。MCP の `normalize` にも同じ形で入る。
 
 ## GET /v1/dictionary
 

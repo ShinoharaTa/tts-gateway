@@ -139,7 +139,7 @@ interface Engine {
 ## API トークン（tokens.ts）
 
 - 形式は `ttsg_<id 8 桁>_<secret 48 桁>`（hex。secret は 192 bit）。保存するのは `sha256(値全体)`・id・ラベル・時刻・権限（`scopes`）だけ。照合は id で引いて `timingSafeEqual`。
-- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API と、ルート定義に `scope` があり、その権限を持つときの管理ルート（今は `PUT` / `DELETE /v1/admin/dictionary/{surface}` の `dictionary:write` だけ）。ほかの `/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401。
+- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API と、ルート定義に `scope` があり、その権限を持つときの管理ルート（今は `dictionary:write` で、読み辞書とアクセント辞書の `PUT` / `DELETE`、辞書の変更履歴の `GET`）。ほかの `/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401。
 - 権限は `scopes`（`TOKEN_SCOPES` の順に保存）。`scopes` の無いレコード（権限を足す前の版のファイル）は `[]` として読む。ファイルの `version` は 1 のまま。`TTS_TOKEN` が無い構成では発行しない（409）。
 - 最終使用時刻はメモリで更新し、60 秒ごとのタイマー（`unref`）と `app.close()` でまとめて書く。書けなければ次回に再試行し、warn は失敗が続く間 1 回だけ。
 - 期限切れは期限から 7 日後に消す（読み込み時はメモリだけ、発行時と 60 秒ごとのタイマーではファイルにも）。
@@ -178,7 +178,7 @@ interface Engine {
   - 全件を渡さないのは、キャッシュキーに辞書全体が入ると、1 語変えるたびにすべての文のキャッシュが外れるため。文に含まれる語だけなら、外れるのはその語を含む文だけで、保存した語を含まない文のキーはこの機能の前と同じ（キーの版 `v` は上げていない）。
   - 選ぶのは要求全体の文で 1 回（文ごとに変えない）。キャッシュキーは要求単位（全文をまとめた 1 つ）なので、文ごとに選んでもキーの安定は変わらない。
   - 要求の `zenTts.accentDict` が同じ語を持てば保存分は渡さない。件数の上限 100 は要求分だけ。
-  - `/v1/normalize` の `accentHits` は、要求の `accentDict` の語（`request`）を固有オプションの `accentDict` から読む。MCP の `normalize` は `/v1/normalize` から `accentHits` を除いたもの（`Synthesizer.normalize`）。
+  - `/v1/normalize` の `accentHits` は、要求の `accentDict` の語（`request`）を固有オプションの `accentDict` から読む。MCP の `normalize` も `/v1/normalize` と同じ `Synthesizer.normalizeWithAccents` を呼ぶ。
 
 ## systemd（--user）
 

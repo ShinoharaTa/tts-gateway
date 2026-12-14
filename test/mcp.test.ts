@@ -144,10 +144,10 @@ test('現行: server/discover・tools/list・tools/call', async () => {
     assert.equal(r.resultType, 'complete');
     assert.equal(r.isError, undefined);
     assert.equal(r.structuredContent.spoken, 'ギットハブ に オス しました。');
-    assert.deepEqual(Object.keys(r.structuredContent).sort(), ['hits', 'sentences', 'spoken', 'text', 'unknownWords']);
+    assert.deepEqual(Object.keys(r.structuredContent).sort(), ['accentHits', 'hits', 'sentences', 'spoken', 'text', 'unknownWords']);
     assert.deepEqual(r.content, [{ type: 'text', text: JSON.stringify(r.structuredContent) }]);
     // HTTP の /v1/normalize と同じ内容
-    const http = c.app.synth.normalize({ text: 'GitHub に push しました。', readings: { push: 'オス' } });
+    const http = c.app.synth.normalizeWithAccents({ text: 'GitHub に push しました。', readings: { push: 'オス' } });
     assert.deepEqual(r.structuredContent, http);
 
     const ld = await call(c, 4, 'list_dictionary', { kind: 'reading', query: 'github' });
@@ -570,7 +570,7 @@ test('normalize の accents: 既定のエンジンの固有オプションに写
     const ok = await call(c, 1, 'normalize', { text: '東京に行く', accents: [{ surface: '東京', reading: 'トウキョウ', accent: 0 }] });
     assert.equal(ok.json.result.isError, undefined);
     // HTTP の /v1/normalize に zenTts.accentDict を渡したのと同じ
-    assert.deepEqual(sc(ok), c.app.synth.normalize({ text: '東京に行く', zenTts: { accentDict: [{ surface: '東京', reading: 'トウキョウ', accent: 0 }] } }));
+    assert.deepEqual(sc(ok), c.app.synth.normalizeWithAccents({ text: '東京に行く', zenTts: { accentDict: [{ surface: '東京', reading: 'トウキョウ', accent: 0 }] } }));
 
     const many = Array.from({ length: 101 }, () => ({ surface: '東京', reading: 'トウキョウ' }));
     const r101 = await call(c, 2, 'normalize', { text: 'a', accents: many });
