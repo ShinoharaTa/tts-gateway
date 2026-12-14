@@ -1,6 +1,6 @@
 /**
  * アクセント辞書（データディレクトリの accents.json、権限 0600）。語ごとに読み（かな）・アクセント型と、エンジン別の細かい設定を持つ。
- * 保存と管理だけで、合成への適用は別（#50）。
+ * 合成への適用は synthesize.ts（applyAccents。文に含まれる語を選ぶ）と各エンジンの withAccents（zen-tts は engines/zen-tts/accents.ts）。
  *
  * - 1 件は共通の surface・reading・accent・note と、zen-tts だけが意味を持つ zenTts（phrase・strength・contour・pitch・length）
  * - 同じ語の判定は読み辞書と同じ（NFKC + 大文字小文字を同一視）。保存する surface は NFKC で正規化した形

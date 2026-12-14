@@ -1,5 +1,6 @@
 /**
- * 合成の流れ: 前処理の前段（spoken.ts。NFKC・URL とメールの削除）→ 読み辞書（readings.ts）→ 前処理の後段（記号の規則）→ 文分割 → エンジン（1 文ずつ）→ 無音処理・連結・音量 → エンコード。
+ * 合成の流れ: 前処理の前段（spoken.ts。NFKC・URL とメールの削除）→ 読み辞書（readings.ts）→ 前処理の後段（記号の規則）→ 文分割
+ * → 保存したアクセント辞書から文に含まれる語を選んでエンジンのオプションに足す → エンジン（1 文ずつ）→ 無音処理・連結・音量 → エンコード。
  * キャッシュ（cache.ts）と待ち行列（queue.ts）もここでつなぐ。
  */
 import { createHash } from 'node:crypto';
@@ -8,11 +9,12 @@ import { log } from './log.ts';
 import type { AudioCache } from './cache.ts';
 import { CONTENT_TYPES, DEFAULT_BITRATES, encode, ffmpegUnavailable, needsFfmpeg, outputSampleRate, type FfmpegProbe } from './audio/encode.ts';
 import { applyGain, concat, samplesToMs, silence, trimSilence } from './audio/pcm.ts';
-import { SentenceTooLongError, type Engine } from './engines/types.ts';
+import { SentenceTooLongError, type Engine, type EngineOptions } from './engines/types.ts';
 import type { ModelRecord, Registry } from './models/registry.ts';
 import type { SynthQueue } from './queue.ts';
 import type { SettingsStore } from './settings.ts';
-import type { Dictionary, Hit, UnknownWord } from './text/readings.ts';
+import type { AccentEntry, AccentStore } from './text/accents.ts';
+import { surfaceKey, type Dictionary, type Hit, type UnknownWord } from './text/readings.ts';
 import { afterReadings, beforeReadings } from './text/spoken.ts';
 import { charCount, validateSynthRequest, type SynthRequest } from './validate.ts';
 
@@ -96,6 +98,68 @@ export const prepareText = (
     hits: req.dictionary ? readings.hits([pre]) : [],
     unknownWords: readings.unknownWords([pre]),
   };
+};
+
+// ---- アクセント辞書 ----
+
+export type AccentHit = { surface: string; reading: string; accent?: number; source: 'request' | 'user' };
+
+/** 文の照合のキー（surfaceKey と同じく NFKC + 小文字。語の間の空白は 1 つに。改行はまたがない） */
+const textKey = (s: string): string => s.normalize('NFKC').toLowerCase().replace(/[ \t\u3000]+/g, ' ');
+
+/**
+ * 保存した語のうち、エンジンに渡す文（前処理と読み辞書を通した後）のどれかに含まれるもの。
+ * 同じ語の判定は読み辞書と同じ（NFKC + 大文字小文字を同一視）。単語境界は見ない部分一致
+ */
+export const selectAccents = <T extends { surface: string }>(sentences: readonly string[], entries: readonly T[]): T[] => {
+  const keys = sentences.map(textKey);
+  return entries.filter(e => {
+    const k = surfaceKey(e.surface);
+    return keys.some(t => t.includes(k));
+  });
+};
+
+/** 要求で指定した語（固有オプションの accentDict。surface・reading・accent を持つ配列。無ければ []） */
+const requestAccents = (opts: EngineOptions): { surface: string; reading: string; accent?: number }[] => {
+  const dict = (opts as { accentDict?: unknown }).accentDict;
+  return Array.isArray(dict) ? (dict as { surface: string; reading: string; accent?: number }[]) : [];
+};
+
+const hitOf = (e: { surface: string; reading: string; accent?: number }, source: AccentHit['source']): AccentHit => ({
+  surface: e.surface,
+  reading: e.reading,
+  ...(e.accent !== undefined ? { accent: e.accent } : {}),
+  source,
+});
+
+/**
+ * エンジンに渡すオプション（保存したアクセント辞書の語のうち、文に含まれるものを足したもの）と、文に含まれる語の一覧（accentHits）。
+ * 足す語が無ければオプションは opts のまま（キャッシュキーも変わらない）。withAccents を持たないエンジン・dictionary: false では保存分を使わない
+ */
+export const applyAccents = (
+  engine: Pick<Engine, 'withAccents'>,
+  opts: EngineOptions,
+  sentences: readonly string[],
+  stored: readonly AccentEntry[],
+  useStored: boolean,
+): { options: EngineOptions; hits: AccentHit[] } => {
+  if (!engine.withAccents) return { options: opts, hits: [] };
+  const hits: AccentHit[] = [];
+  const requested = new Set<string>();
+  for (const e of requestAccents(opts)) {
+    const key = surfaceKey(e.surface);
+    if (requested.has(key)) continue;
+    requested.add(key);
+    if (selectAccents(sentences, [e]).length > 0) hits.push(hitOf(e, 'request'));
+  }
+  const selected = useStored ? selectAccents(sentences, stored).filter(e => !requested.has(surfaceKey(e.surface))) : [];
+  if (selected.length === 0) return { options: opts, hits };
+  const options = engine.withAccents(opts, selected);
+  const users = [...selected].sort((a, b) => {
+    const [x, y] = [surfaceKey(a.surface), surfaceKey(b.surface)];
+    return x < y ? -1 : x > y ? 1 : 0;
+  });
+  return { options, hits: [...hits, ...users.map(e => hitOf(e, 'user'))] };
 };
 
 // ---- キャッシュキー ----
@@ -248,6 +312,8 @@ export type SynthesizerDeps = {
   ffmpeg: string;
   /** ffmpeg の有無（省略時は使える扱い）。使えなければ ffmpeg の要る要求を起動せずに 503 */
   ffmpegProbe?: FfmpegProbe;
+  /** 保存したアクセント辞書（省略時は無いのと同じ） */
+  accents?: Pick<AccentStore, 'list'>;
 };
 
 export class Synthesizer {
@@ -267,12 +333,25 @@ export class Synthesizer {
     });
   }
 
-  /** POST /v1/normalize */
+  /** POST /v1/normalize の本体（MCP の normalize も同じ）。accentHits は含まない（normalizeWithAccents） */
   normalize(raw: unknown): Prepared & { text: string } {
     const req = this.validate(raw, false);
     const limit = this.d.engines.get(req.engine)!.sentenceCharLimit?.(req.options) ?? Infinity;
     const p = prepareText({ ...req, maxSentenceChars: Math.min(req.maxSentenceChars, limit) }, this.d.dictionary, this.d.maxChars);
     return { text: req.text, ...p };
+  }
+
+  /** POST /v1/normalize の応答。normalize に、この文でエンジンに渡るアクセント辞書の語（accentHits）を足したもの */
+  normalizeWithAccents(raw: unknown): Prepared & { text: string; accentHits: AccentHit[] } {
+    const result = this.normalize(raw);
+    // 検査は normalize で通っている（ここでは固有オプションを取り出すだけ）
+    const req = this.validate(raw, false);
+    const { hits } = applyAccents(this.d.engines.get(req.engine)!, req.options, result.sentences, this.storedAccents(), req.dictionary);
+    return { ...result, accentHits: hits };
+  }
+
+  private storedAccents(): AccentEntry[] {
+    return this.d.accents?.list() ?? [];
   }
 
   /** 声を決める。未登録は 404、未取得は 422 */
@@ -304,7 +383,9 @@ export class Synthesizer {
       trailingSilenceMs: req.trailingSilenceMs,
       trimSilence: req.trimSilence,
     };
-    const key = cacheKey({ engine, voice, sentences, params, options: req.options });
+    // 保存したアクセント辞書は、文に含まれる語だけを足す（含まない文のキーは辞書を変えても変わらない）
+    const { options } = applyAccents(engine, req.options, sentences, this.storedAccents(), req.dictionary);
+    const key = cacheKey({ engine, voice, sentences, params, options });
     const contentType = CONTENT_TYPES[req.format];
     const useCache = req.cache && this.d.cache.enabled;
 
@@ -332,7 +413,7 @@ export class Synthesizer {
       );
       const jobSignal = AbortSignal.any([ac.signal, stop]);
       try {
-        const r = await renderAudio({ engine, voice, sentences, params, options: req.options, signal: jobSignal, ffmpeg: this.d.ffmpeg, slot });
+        const r = await renderAudio({ engine, voice, sentences, params, options, signal: jobSignal, ffmpeg: this.d.ffmpeg, slot });
         // 中断された合成はキャッシュに書かない
         if (jobSignal.aborted) throw jobSignal.reason;
         const synthesisMs = Math.round(performance.now() - started);
