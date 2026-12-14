@@ -73,6 +73,16 @@ Main endpoints:
 
 Full reference: [docs/api.md](docs/api.md) and [openapi.yaml](openapi.yaml) (OpenAPI 3.1).
 
+### Using it from an AI agent (MCP)
+
+`POST /mcp` is an MCP server (Streamable HTTP). It has two read-only tools: `normalize` (check how a text will be read) and `list_dictionary` (search the reading dictionary). To add it to Claude Code:
+
+```sh
+claude mcp add --transport http tts-gateway https://<your-host>/mcp --header "Authorization: Bearer <token>"
+```
+
+Any token that works for the regular API works here, including issued API tokens. See the MCP section of [docs/api.md](docs/api.md#mcppost-mcp).
+
 ## Admin page
 
 Open `http://<host>:8710/admin/` to check the server status, add or remove voices, edit the reading dictionary, change settings, issue API tokens, and try voices.

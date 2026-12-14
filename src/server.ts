@@ -21,6 +21,7 @@ import { createEngines, MODEL_EXTS, type EngineDeps } from './engines/index.ts';
 import { NO_CAPABILITIES, type Engine } from './engines/types.ts';
 import { ApiError, conflict, invalid, notFound } from './errors.ts';
 import { log } from './log.ts';
+import { handleMcp } from './mcp.ts';
 import { loadCatalog, type CatalogModel } from './models/catalog.ts';
 import { ModelDownloader } from './models/download.ts';
 import { MAX_MODELS, MODEL_ID_RE, Registry, type ModelRecord } from './models/registry.ts';
@@ -598,6 +599,16 @@ const routes: Route[] = [
     run: async (app, req, res) => {
       await noBody(req);
       sendJson(res, 200, app.dictionary.toJSON());
+    },
+  },
+  {
+    // MCP（src/mcp.ts）。JSON として読めない本文も JSON-RPC のエラーで返すので、本文はそのまま渡す
+    method: 'POST', re: /^\/mcp$/, admin: false, auth: true,
+    run: async (app, req, res, _m, f) => {
+      if (!isJson(req)) throw new ApiError(415, 'unsupported_media_type', 'Content-Type must be application/json');
+      const r = handleMcp(app, await readRaw(req), req.headers, f);
+      if (r.body === undefined) sendEmpty(res, r.status);
+      else sendJson(res, r.status, r.body);
     },
   },
   {

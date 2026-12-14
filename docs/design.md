@@ -20,6 +20,7 @@ src/
   cli.ts              # `serve` / `models fetch [id...]` / `models list`
   config.ts           # 環境変数 → Config（既定値・検証）
   server.ts           # node:http。ルーティング、認証、接続元の許可リスト、静的ファイル（public/）
+  mcp.ts              # MCP（POST /mcp）。JSON-RPC の処理とツールの表
   net.ts              # CIDR 判定、複数ホストへの listen（EADDRNOTAVAIL は 5 秒ごとに再試行）
   errors.ts           # ApiError(status, code, message, field?)
   log.ts              # 構造化ログ（LOG_LEVEL・LOG_FORMAT。text / json、1 件 1 行）
@@ -142,6 +143,14 @@ interface Engine {
 - 期限切れは期限から 7 日後に消す（読み込み時はメモリだけ、発行時と 60 秒ごとのタイマーではファイルにも）。
 - `api-tokens.json` が読めない・形が違うときは起動を止めず空で始め（発行済みは全部 401）、元のファイルを `api-tokens.json.broken` に退避して error を 1 行出す。
 - 失効はメモリから先に消す（即時に 401）。ファイルに書けなければ 500 を返すが、メモリでは消えたまま 60 秒ごとに書き直す。書けないまま再起動するとそのトークンは戻る。
+
+## MCP（mcp.ts）
+
+- SDK（`@modelcontextprotocol/sdk`）を使わず自前で書く。依存を `zen-tts` だけに保つため。扱うのは JSON-RPC 1 通 → JSON 1 通だけで、SSE・セッション・サーバーからの要求は無い。
+- ステートレス。`initialize` の結果も覚えない（現行の版は要求ごとに `_meta` で版を送るので要らない。旧式も `initialize` なしで受ける）。そのため複数のプロセス・再起動をまたいでも同じに動く。
+- 認証・Host / Origin・接続元・本文の上限は server.ts のルートとして通す（MCP 専用の認証は無い）。
+- ツールは「名前・説明・inputSchema・annotations・必要な権限・実行関数」の表（`TOOLS`）。今は全部 `read`。書き込みのツール（`dictionary:write`）を足すときは、`tools/list`・`tools/call` をトークンの権限で絞る。
+- ツールの処理は HTTP のハンドラと同じ関数を呼ぶ（`normalize` は `Synthesizer.normalize`、`list_dictionary` は `Dictionary.toJSON` を絞る）。
 
 ## 辞書の変更履歴（text/history.ts）
 

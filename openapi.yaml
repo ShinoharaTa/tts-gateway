@@ -325,6 +325,58 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '421':
           $ref: '#/components/responses/MisdirectedRequest'
+  /mcp:
+    post:
+      operationId: mcp
+      tags: [synthesis]
+      summary: MCP（Model Context Protocol）のエンドポイント
+      description: |
+        JSON-RPC 2.0 のメッセージを 1 つ受け、JSON で 1 つ返す（Streamable HTTP。SSE・セッションは使わない）。GET・DELETE は 405（`Allow: POST`）。
+        対応する版（2026-07-28 と 2025-11-25・2025-06-18・2025-03-26）、メソッド、ツール（normalize・list_dictionary）の引数と結果、JSON-RPC のエラーコードは docs/api.md の「MCP」の節を参照。
+        認証・接続元・Host・Origin・Content-Type・本文の上限の失敗は、ほかの API と同じエラー形式で返す。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JsonRpcMessage'
+      responses:
+        '200':
+          description: JSON-RPC の応答（result か error）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonRpcMessage'
+        '202':
+          description: 通知（id なし）を受けた。本文なし
+        '400':
+          description: JSON-RPC のエラー（-32700・-32600・-32020・-32022・-32602）、または本文が 1MB 超（エラー形式の `invalid_request`）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/JsonRpcMessage'
+                  - $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 現行の版（2026-07-28）で未知のメソッド（JSON-RPC の -32601）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonRpcMessage'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '421':
+          $ref: '#/components/responses/MisdirectedRequest'
+        '500':
+          description: 内部エラー（JSON-RPC の -32603）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonRpcMessage'
   /v1/admin/status:
     get:
       operationId: getStatus
@@ -876,6 +928,32 @@ components:
     Audio:
       type: string
       format: binary
+    JsonRpcMessage:
+      type: object
+      description: JSON-RPC 2.0 のメッセージ（要求・通知・応答）。中身は docs/api.md の「MCP」の節を参照
+      required: [jsonrpc]
+      properties:
+        jsonrpc:
+          type: string
+          const: '2.0'
+        id:
+          type: [string, integer]
+        method:
+          type: string
+        params:
+          type: object
+        result:
+          type: object
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: integer
+            message:
+              type: string
+            data: {}
+      additionalProperties: true
     Error:
       type: object
       additionalProperties: false
