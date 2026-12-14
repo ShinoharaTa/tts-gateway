@@ -20,7 +20,17 @@ import { log } from '../../log.ts';
 import type { ModelRecord, Registry } from '../../models/registry.ts';
 import type { Settings } from '../../settings.ts';
 import { checkBool, checkEnum, checkInt, checkKeys, checkNumber, checkObject, checkString } from '../../validate.ts';
-import { SentenceTooLongError, type Engine, type EngineStatus, type VoiceInfo } from '../types.ts';
+import {
+  SentenceTooLongError,
+  type Engine,
+  type EngineStatus,
+  type MappedVoiceParams,
+  type ValueRange,
+  type VoiceCapabilities,
+  type VoiceInfo,
+  type VoiceParamName,
+  type VoiceParams,
+} from '../types.ts';
 
 export const ENGINE_ID = 'zen-tts';
 
@@ -46,6 +56,12 @@ export const EMOTIONS = ['neutral', 'happy', 'sad', 'angry', 'apologetic'] as co
 export const CURVES = ['ease', 'linear', 'fast-start', 'late-surge', 'switch', 'steps', 'hill', 'valley', 'wave'] as const;
 export const OPTIONS = ['emotion', 'change', 'strength', 'speed', 'pitch', 'latin', 'numbers', 'accentDict', 'accentSettings'] as const;
 export const NUMBER_READINGS = ['rule', 'model'] as const;
+/** strength・speed・pitch の範囲と既定（zen-tts の README。capabilities にもこの値を出す） */
+export const STRENGTH_RANGE: ValueRange = { min: 0, max: 2, default: 1 };
+export const SPEED_RANGE: ValueRange = { min: 0.5, max: 1.5, default: 1 };
+export const PITCH_RANGE: ValueRange = { min: -6, max: 12, default: 0 };
+/** 共通フィールド → zenTts の項目 */
+const VOICE_PARAM_OPTIONS = { emotion: 'emotion', emotionStrength: 'strength', speed: 'speed', pitch: 'pitch' } as const;
 export const MAX_ACCENT_DICT = 100;
 
 type Emotion = (typeof EMOTIONS)[number];
@@ -135,9 +151,9 @@ export const validateZenTtsOptions = (raw: unknown): ZenTtsOptions => {
     if ((change.from ?? 0) >= (change.until ?? 1)) throw invalid(`${f}.from must be less than ${f}.until`, `${f}.from`);
     out.change = change;
   }
-  if (o.strength !== undefined) out.strength = checkNumber(o.strength, `${P}strength`, 0, 2);
-  if (o.speed !== undefined) out.speed = checkNumber(o.speed, `${P}speed`, 0.5, 1.5);
-  if (o.pitch !== undefined) out.pitch = checkNumber(o.pitch, `${P}pitch`, -6, 12);
+  if (o.strength !== undefined) out.strength = checkNumber(o.strength, `${P}strength`, STRENGTH_RANGE.min, STRENGTH_RANGE.max);
+  if (o.speed !== undefined) out.speed = checkNumber(o.speed, `${P}speed`, SPEED_RANGE.min, SPEED_RANGE.max);
+  if (o.pitch !== undefined) out.pitch = checkNumber(o.pitch, `${P}pitch`, PITCH_RANGE.min, PITCH_RANGE.max);
   if (o.latin !== undefined) out.latin = checkBool(o.latin, `${P}latin`);
   if (o.numbers !== undefined) out.numbers = checkEnum(o.numbers, `${P}numbers`, NUMBER_READINGS);
   if (o.accentDict !== undefined) {
@@ -251,6 +267,24 @@ export class ZenTtsEngine implements Engine {
 
   validateOptions(raw: unknown): ZenTtsOptions {
     return validateZenTtsOptions(raw);
+  }
+
+  mapVoiceParams(p: VoiceParams): MappedVoiceParams {
+    const out: MappedVoiceParams = {};
+    for (const [name, option] of Object.entries(VOICE_PARAM_OPTIONS) as [VoiceParamName, string][]) {
+      if (p[name] !== undefined) out[name] = { option, value: p[name] };
+    }
+    return out;
+  }
+
+  capabilities(): VoiceCapabilities {
+    return {
+      emotions: [...EMOTIONS],
+      emotionMix: true,
+      emotionStrength: { ...STRENGTH_RANGE },
+      speed: { ...SPEED_RANGE },
+      pitch: { ...PITCH_RANGE },
+    };
   }
 
   /** speed < 1 だと同じ字数でも長くなり、1 回の合成の上限（約 23.8 秒）を超える。zen-tts の speakStream と同じく 120 × speed 字に縮める */

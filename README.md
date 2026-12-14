@@ -54,7 +54,8 @@ const res = await fetch('http://127.0.0.1:8710/v1/synthesize', {
     text: '本日はご来店いただき、ありがとうございます。',
     voice: 'marine',
     format: 'opus',
-    zenTts: { emotion: { happy: 70, neutral: 30 }, speed: 1.1 },
+    emotion: { happy: 70, neutral: 30 },
+    speed: 1.1,
   }),
 });
 if (!res.ok) throw new Error((await res.json()).error.message);

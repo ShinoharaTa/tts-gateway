@@ -4,7 +4,7 @@
  */
 import { ApiError, invalid, notFound } from './errors.ts';
 import { DEFAULT_BITRATES, FORMATS, SAMPLE_RATES, type Format } from './audio/encode.ts';
-import type { Engine, EngineOptions } from './engines/types.ts';
+import type { Engine, EngineOptions, VoiceParamName, VoiceParams } from './engines/types.ts';
 import { isReading, normalizeSurface } from './text/readings.ts';
 
 // ---- 共通の検査 ----
@@ -78,10 +78,18 @@ const COMMON_FIELDS = [
   'trailingSilenceMs', 'trimSilence', 'maxSentenceChars', 'preprocess', 'dictionary', 'readings', 'cache',
 ] as const;
 
+/** 声に効く共通フィールド。検査の段階でエンジン固有のオプションに畳む（mapVoiceParams）。/v1/normalize では受けない */
+const VOICE_FIELDS = ['emotion', 'emotionStrength', 'speed', 'pitch'] as const satisfies readonly VoiceParamName[];
+
+/** 標準値。エンジンが対応しなくても 400 にしない（対応しないエンジンには何も畳まない） */
+const VOICE_DEFAULTS: Record<VoiceParamName, unknown> = { emotion: 'neutral', emotionStrength: 1, speed: 1, pitch: 0 };
+
 export type ValidateContext = {
   engines: ReadonlyMap<string, Engine>;
   defaultEngine: string;
   maxChars: number;
+  /** 共通フィールド emotion・emotionStrength・speed・pitch を受けるか（/v1/synthesize は true、/v1/normalize は false。既定 true） */
+  voiceParams?: boolean;
 };
 
 const BITRATE_RE = /^([1-9]\d{0,2})k$/;
@@ -95,7 +103,8 @@ export const charCount = (s: string): number => [...s].length;
 export const validateSynthRequest = (raw: unknown, ctx: ValidateContext): SynthRequest => {
   const body = checkObject(raw, '');
   const optionKeys = [...ctx.engines.values()].map(e => e.optionsKey);
-  checkKeys(body, [...COMMON_FIELDS, ...optionKeys]);
+  const voiceFields = ctx.voiceParams === false ? [] : VOICE_FIELDS;
+  checkKeys(body, [...COMMON_FIELDS, ...voiceFields, ...optionKeys]);
 
   if (body.text === undefined) throw invalid('text is required', 'text');
   const text = checkString(body.text, 'text');
@@ -163,8 +172,53 @@ export const validateSynthRequest = (raw: unknown, ctx: ValidateContext): SynthR
     dictionary: bool('dictionary', true),
     readings,
     cache: bool('cache', true),
-    options: engine.validateOptions(body[engine.optionsKey]),
+    options: validateEngineOptions(engine, body),
   };
+};
+
+/**
+ * 共通フィールドを固有オプションに畳んでから validateOptions に通す。畳んだ後は固有オプションで指定したのと同じ値・同じキャッシュキーになる。
+ * 両方で同じ項目を指定したら 400。畳んだ値の検査で 400 になったら field・message を共通側の名前に直す
+ */
+const validateEngineOptions = (engine: Engine, body: Record<string, unknown>): EngineOptions => {
+  const key = engine.optionsKey;
+  const params: VoiceParams = {};
+  for (const name of VOICE_FIELDS) {
+    const v = body[name];
+    if (v === undefined) continue;
+    if (name === 'emotion') {
+      if (typeof v === 'string') params.emotion = { [v]: 100 };
+      else if (v && typeof v === 'object' && !Array.isArray(v)) params.emotion = v as Record<string, unknown>;
+      else throw invalid('emotion must be a string or a JSON object', 'emotion');
+    } else params[name] = v;
+  }
+  if (Object.keys(params).length === 0) return engine.validateOptions(body[key]);
+
+  const mapped = engine.mapVoiceParams?.(params) ?? {};
+  for (const name of VOICE_FIELDS) {
+    if (params[name] !== undefined && !mapped[name] && body[name] !== VOICE_DEFAULTS[name])
+      throw invalid(`${name} is not supported by engine ${engine.id}`, name);
+  }
+  const entries = Object.entries(mapped) as [VoiceParamName, { option: string; value: unknown }][];
+  if (entries.length === 0) return engine.validateOptions(body[key]);
+
+  const own = body[key] === undefined ? {} : checkObject(body[key], key);
+  const merged: Record<string, unknown> = { ...own };
+  for (const [name, { option, value }] of entries) {
+    if (own[option] !== undefined) throw invalid(`${name} is specified in both ${name} and ${key}.${option}`, name);
+    merged[option] = value;
+  }
+  try {
+    return engine.validateOptions(merged);
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.field === undefined) throw e;
+    for (const [name, { option }] of entries) {
+      const path = `${key}.${option}`;
+      if (e.field === path || e.field.startsWith(`${path}.`) || e.field.startsWith(`${path}[`))
+        throw new ApiError(e.status, e.code, e.message.replaceAll(path, name), name);
+    }
+    throw e;
+  }
 };
 
 /** 読み辞書の語（surface）と読みの字数の上限（要求ごとの readings とユーザー辞書の両方） */
