@@ -75,13 +75,13 @@ Full reference: [docs/api.md](docs/api.md) and [openapi.yaml](openapi.yaml) (Ope
 
 ### Using it from an AI agent (MCP)
 
-`POST /mcp` is an MCP server (Streamable HTTP). It has two read-only tools: `normalize` (check how a text will be read) and `list_dictionary` (search the reading dictionary). To add it to Claude Code:
+`POST /mcp` is an MCP server (Streamable HTTP). With any token, an agent can check how a text will be read (`normalize`) and search the reading and accent dictionaries (`list_dictionary`). With a token that can write the dictionary, it can also fix readings and accents from feedback (`set_reading`, `set_accent`, delete them, and check the change history). To add it to Claude Code:
 
 ```sh
 claude mcp add --transport http tts-gateway https://<your-host>/mcp --header "Authorization: Bearer <token>"
 ```
 
-Any token that works for the regular API works here, including issued API tokens. See the MCP section of [docs/api.md](docs/api.md#mcppost-mcp).
+Any token that works for the regular API works here, including issued API tokens. To let the agent fix the dictionary, use a token issued on the admin page with "辞書の書き込みを許可" (allow dictionary writes) checked. See the MCP section of [docs/api.md](docs/api.md#mcppost-mcp).
 
 ## Admin page
 

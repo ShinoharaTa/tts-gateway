@@ -211,7 +211,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 `accentHits`: この文でエンジンに渡るアクセント辞書の語（`[{ "surface": "明日", "reading": "アシタ", "accent": 3, "source": "user" }]`。`accent` は無ければ省く）。
 要求の `zenTts.accentDict` のうち文に含まれるもの（`source: "request"`、要求の順）、続いて保存したアクセント辞書から選んだもの（`source: "user"`、語の順）。
 要求の `accentDict` で文に含まれない語は出さない（エンジンには今までどおり渡る）。`dictionary: false` なら `user` は出ない。ZEN-TTS 以外のエンジンでは `[]`。
-選び方は[アクセント辞書](#アクセント辞書)。MCP の `normalize` には入らない。
+選び方は[アクセント辞書](#アクセント辞書)。MCP の `normalize` にも同じ形で入る。
 
 ## GET /v1/dictionary
 
@@ -246,13 +246,17 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 
 ## MCP（POST /mcp）
 
-[Model Context Protocol](https://modelcontextprotocol.io/) のサーバー。AI エージェント（Claude Code など）から読みの確認と辞書の検索ができる。
+[Model Context Protocol](https://modelcontextprotocol.io/) のサーバー。AI エージェント（Claude Code など）から読みの確認と辞書の検索、権限があれば辞書の書き換えができる。
 トランスポートは Streamable HTTP の JSON 応答だけ（SSE は使わない）。
 
 - エンドポイント: `POST /mcp` だけ。`GET`・`DELETE` は 405（`Allow: POST`）。本文は JSON-RPC 2.0 のメッセージ 1 つ（配列のバッチは受けない）。応答は常に `application/json`。
 - ステートレス: セッション ID を発行しない。受け取った `Mcp-Session-Id` は見ない。
 - 認証・接続元・Host・Origin・`Content-Type`（415）・本文の上限（1MB、超えたら 400）は通常の API と同じ。`TTS_TOKEN`・`TTS_ADMIN_TOKEN`・発行した API トークン（`ttsg_…`）で通る。これらの失敗は上の「エラー形式」で返す（JSON-RPC の形にしない）。
 - アクセスログは他の API と同じ 1 行（`path` は `/mcp`）。本文・ツールの引数はログに出さない。
+- 権限: 要求が辞書を書き換えられるか（書き込み可）は、[PUT /v1/admin/dictionary/{surface}](#put-v1admindictionarysurface--delete-v1admindictionarysurface) が通る条件と同じ。
+  `TTS_ADMIN_TOKEN`（無ければ `TTS_TOKEN`。どちらも無い構成ではトークンなし）と、`dictionary:write` を持つ発行トークンが書き込み可。
+  ほか（`TTS_ADMIN_TOKEN` がある構成の `TTS_TOKEN`、scope の無い発行トークン）は読み取りだけ。
+  `tools/list` は書き込み可なら 7 個、読み取りだけなら 2 個（`normalize`・`list_dictionary`）を返す。
 
 ### 対応する版
 
@@ -268,37 +272,104 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 | `server/discover` | 現行 | `supportedVersions`（上の 4 つ）、`capabilities: { tools: {} }`、`ttlMs: 0`、`cacheScope: "private"`、`_meta["io.modelcontextprotocol/serverInfo"]: { name: "tts-gateway", version }` |
 | `initialize` | 旧式 | `protocolVersion`、`capabilities: { tools: {} }`、`serverInfo: { name: "tts-gateway", version }` |
 | `ping` | 旧式 | `{}`（`2026-07-28` では無くなったので 404） |
-| `tools/list` | 両方 | 下の 2 つのツール（現行は `ttlMs: 0`・`cacheScope: "private"` 付き） |
+| `tools/list` | 両方 | 下のツールのうち要求の権限で使えるもの（現行は `ttlMs: 0`・`cacheScope: "private"` 付き。一覧はトークンで変わる） |
 | `tools/call` | 両方 | 下を参照 |
 | 通知（`id` なし。`notifications/initialized` など） | 両方 | 202、本文なし |
 
 ### ツール
 
-結果は `structuredContent`（オブジェクト）と、同じ JSON を文字列にした `content: [{ "type": "text", "text": "…" }]` を返す。どちらのツールも読み取り専用（`annotations: { readOnlyHint: true, openWorldHint: false }`）。
-`inputSchema` は `additionalProperties: false`（知らない引数は検証エラー）。
+結果は `structuredContent`（オブジェクト）と、同じ JSON を文字列にした `content: [{ "type": "text", "text": "…" }]` を返す。
+`inputSchema` は `additionalProperties: false`（知らない引数は検証エラー）。検査は HTTP の同じ操作と同じ関数を通す（語は `checkSurface`、読みの形、アクセントの 1 件、`note`・`context` は 200 字まで・制御文字なし）。
 
-**`normalize`**: [POST /v1/normalize](#post-v1normalize) と同じ処理。結果も同じ項目（`text`・`spoken`・`sentences`・`hits`・`unknownWords`）。
+| ツール | 権限 | 対応する HTTP | annotations |
+|---|---|---|---|
+| `normalize` | 読み | `POST /v1/normalize` | `readOnlyHint: true` |
+| `list_dictionary` | 読み | `GET /v1/dictionary`・`GET /v1/accents` | `readOnlyHint: true` |
+| `set_reading` | 書き | `PUT /v1/admin/dictionary/{surface}` | `readOnlyHint: false`・`destructiveHint: true`・`idempotentHint: true` |
+| `delete_reading` | 書き | `DELETE /v1/admin/dictionary/{surface}` | 同上 |
+| `set_accent` | 書き | `PUT /v1/admin/accents/{surface}` | 同上 |
+| `delete_accent` | 書き | `DELETE /v1/admin/accents/{surface}` | 同上 |
+| `list_dictionary_history` | 書き | `GET /v1/admin/dictionary/history` | `readOnlyHint: true` |
+
+どれも `openWorldHint: false`。`set_*` は既存の語を置き換えるので `destructiveHint: true`。`list_dictionary_history` は書き換えないが、HTTP の履歴の GET と同じく書き込み可の要求だけに出す。
+書き込みツールで変えた分は変更履歴に `via: "mcp"` で残る。`actor` は HTTP と同じ（発行トークンならその id とラベル、ほかは `admin`）。
+
+**`normalize`**: [POST /v1/normalize](#post-v1normalize) と同じ処理。結果は HTTP の応答そのまま（項目を選ばない。HTTP の応答に項目が増えれば、ここにも出る）。
 
 | 引数 | 型 | 既定 | 内容 |
 |---|---|---|---|
 | `text` | string | 必須 | 読み上げる文（`TTS_MAX_CHARS` まで） |
 | `readings` | `[{ surface, reading }]` | なし | この要求だけに使う読み（登録前の読みを試す）。200 件まで、語・読みはそれぞれ 100 字まで。同じ語は後の方 |
+| `accents` | `[{ surface, reading, accent? }]` | なし | この要求だけに使うアクセント（登録前のアクセントを試す）。100 件まで。既定のエンジンの固有オプション（zen-tts なら `zenTts.accentDict`）に写して、HTTP と同じ検査を通す。アクセント辞書を受けないエンジンでは `accents is not supported by engine <id>` |
 | `dictionary` | boolean | `true` | 読み辞書を通すか |
 
-**`list_dictionary`**: 読み辞書（[GET /v1/dictionary](#get-v1dictionary) と同じ語）を検索する。
+**`list_dictionary`**: 読み辞書（[GET /v1/dictionary](#get-v1dictionary) と同じ語）かアクセント辞書（[GET /v1/accents](#get-v1accents)）を検索する。
 
 | 引数 | 型 | 既定 | 内容 |
 |---|---|---|---|
-| `kind` | `"reading"` | 必須 | 辞書の種類（今は読み辞書だけ） |
+| `kind` | `"reading"` / `"accent"` | 必須 | 辞書の種類 |
 | `query` | string | なし | `surface` か `reading` に部分一致（NFKC + 大文字小文字を同一視） |
-| `source` | `"builtin"` / `"user"` | なし | 組み込み・ユーザー追加に絞る |
+| `source` | `"builtin"` / `"user"` | なし | 組み込み・ユーザー追加に絞る（`kind: "reading"` のときだけ。`accent` で指定すると検証エラー） |
 | `limit` | integer | `100` | 返す件数（1〜500） |
 
 ```json
 { "version": "<sha256>", "total": 1, "entries": [{ "surface": "GitHub", "reading": "ギットハブ", "source": "builtin" }] }
 ```
 
-`total` は絞り込んだ後、`limit` で切る前の件数。
+`kind: "accent"` の `entries` は `{ surface, reading, accent?, note?, hasEngineOptions, shadowedByReading }`。`hasEngineOptions` はエンジン別の細かい設定（`zenTts`）を持つか、
+`shadowedByReading` は同じ語の読み辞書の読み（無ければ `null`）。`version` はアクセント辞書のもの。`total` は絞り込んだ後、`limit` で切る前の件数。
+
+**`set_reading`**: 読み辞書（ユーザー追加）に読みを登録・更新する。カタカナで直せる語（英字の語、略語、固有名詞）向け。
+
+| 引数 | 型 | 既定 | 内容 |
+|---|---|---|---|
+| `surface` | string | 必須 | 語（100 字まで） |
+| `reading` | string | 必須 | 読み（全角カタカナ・長音符・中黒・空白、100 字まで） |
+| `context` | string | なし | この語を含む例文（200 字まで）。登録の前後に normalize した `spoken` を返し、履歴の `context` に残す |
+| `note` | string | なし | 履歴に残すメモ（200 字まで） |
+
+```json
+{ "surface": "Foobar", "reading": "フーバー", "previous": null, "overridesBuiltin": false, "before": "Foobar を使う", "after": "フーバー を使う" }
+```
+
+`previous` は直前のユーザー辞書の読み（無ければ `null`）、`overridesBuiltin` は組み込み辞書に同じ語があるか。`before`・`after` は `context` を渡したときだけ。
+
+**`delete_reading`**: 読み辞書（ユーザー追加）から消す。引数は `surface`（必須）・`note`。結果は `{ surface, previous, fallsBackTo }`（`fallsBackTo` は消した後に当たる組み込みの読み、無ければ `null`）。
+ユーザー辞書に無い語は `isError`（`not_found`、`<surface> is not in the user dictionary`。HTTP の DELETE と同じ）。
+
+**`set_accent`**: アクセント辞書に語の読み（かな）とアクセント型を登録・更新する。漢字の読み分けやアクセントの修正向け。
+
+| 引数 | 型 | 既定 | 内容 |
+|---|---|---|---|
+| `surface` | string | 必須 | 語（100 字まで） |
+| `reading` | string | 必須 | 読み（カタカナかひらがな、100 字まで） |
+| `accent` | integer | なし | 何拍目の後で下がるか（0 = 平板、1 = 頭高、0〜100）。省くとモデル任せ（登録済みの型も消す） |
+| `context` | string | なし | この語を含む例文（200 字まで）。登録の後に normalize した結果を `check` に返し、履歴の `context` に残す |
+| `note` | string | なし | 辞書と履歴に残すメモ（200 字まで）。省くと登録済みの `note` を残す（履歴の `note` には書かない） |
+
+既存の語を更新するときは、ツールで扱わないエンジン別の設定（`zenTts`。設定画面・HTTP で入れたもの）を残す。結果:
+
+```json
+{ "entry": { "surface": "東京", "reading": "トウキョウ", "accent": 0 }, "previous": null, "shadowedByReading": null, "check": { "spoken": "東京に行く" } }
+```
+
+`check` は `context` を渡したときだけで、`spoken` と、normalize の応答に `accentHits` があればそれ。
+
+**`delete_accent`**: アクセント辞書から消す。引数は `surface`（必須）・`note`。結果は `{ surface, previous }`。無い語は `isError`（`not_found`、`<surface> is not in the accent dictionary`）。
+
+**`list_dictionary_history`**: 変更履歴を新しい順に返す。引数は `kind`（`"reading"` / `"accent"`、省くと両方）・`limit`（1〜200、既定 20）。
+結果は `{ entries: [...] }`（[GET /v1/admin/dictionary/history](#get-v1admindictionaryhistory) と同じ形）。
+
+上限（読み辞書のユーザー追加 2,000 語、アクセント辞書 500 件）を超える新しい語は `isError`（`invalid_request`。HTTP と同じメッセージ）。
+
+#### フィードバックを受けて辞書を直す流れ
+
+1. `normalize` で、指摘された文がどう読まれるかを確かめる（`readings` / `accents` で登録前の直し方を試す）。
+2. `list_dictionary` で、その語がもう読み辞書・アクセント辞書にあるかを確かめる。
+3. 英字の語・略語・固有名詞は `set_reading`、漢字の読み分け・アクセントは `set_accent` で直す（`context` に指摘された文を入れると、直った結果が返る）。
+   同じ語を両方の辞書に入れない（読み辞書が先に当たる）。読み辞書の語は部分一致で置き換わるので、短い語は送り仮名や前後の語を含めた長い語にする。
+4. `list_dictionary_history` で、変えた内容を確かめる。
+5. 戻すときは、履歴の `previous` の値で `set_reading` / `set_accent` を呼ぶ。`previous` が `null`（前は無かった語）なら `delete_reading` / `delete_accent`。
 
 ### エラー
 
@@ -311,9 +382,12 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 | 現行: `_meta` の `clientCapabilities` が無い、ヘッダが `2026-07-28` なのに `_meta` に版が無い | 400 | `-32602` |
 | 未知のメソッド | 現行 404 / 旧式 200 | `-32601` |
 | 未知のツール・`arguments` がオブジェクトでない | 200 | `-32602` |
+| 読み取りだけの要求で書き込みツールを呼んだ | 200 | なし（下の `isError` の結果。`code` は `forbidden`） |
 | 内部エラー（詳細はログだけ） | 500 | `-32603` |
 
-ツールの引数の検証エラー（通常の API の 4xx に当たるもの）は JSON-RPC のエラーにせず、HTTP 200 の結果で返す:
+ツールの引数の検証エラー（通常の API の 4xx に当たるもの）は JSON-RPC のエラーにせず、HTTP 200 の結果で返す。`field` はツールの引数名
+（`normalize` の `accents` の中身なら `accents[0].reading` など）。読み取りだけの要求で書き込みツールを呼ぶと `code` が `forbidden`、
+`message` が `this token cannot write the dictionary (dictionary:write is required)` の結果になる（ツールを知らないときの `-32602` とは別）:
 
 ```json
 {

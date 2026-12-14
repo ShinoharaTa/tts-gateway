@@ -139,7 +139,7 @@ interface Engine {
 ## API トークン（tokens.ts）
 
 - 形式は `ttsg_<id 8 桁>_<secret 48 桁>`（hex。secret は 192 bit）。保存するのは `sha256(値全体)`・id・ラベル・時刻・権限（`scopes`）だけ。照合は id で引いて `timingSafeEqual`。
-- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API と、ルート定義に `scope` があり、その権限を持つときの管理ルート（今は `PUT` / `DELETE /v1/admin/dictionary/{surface}` の `dictionary:write` だけ）。ほかの `/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401。
+- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API と、ルート定義に `scope` があり、その権限を持つときの管理ルート（今は `dictionary:write` で、読み辞書とアクセント辞書の `PUT` / `DELETE`、辞書の変更履歴の `GET`）。ほかの `/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401。
 - 権限は `scopes`（`TOKEN_SCOPES` の順に保存）。`scopes` の無いレコード（権限を足す前の版のファイル）は `[]` として読む。ファイルの `version` は 1 のまま。`TTS_TOKEN` が無い構成では発行しない（409）。
 - 最終使用時刻はメモリで更新し、60 秒ごとのタイマー（`unref`）と `app.close()` でまとめて書く。書けなければ次回に再試行し、warn は失敗が続く間 1 回だけ。
 - 期限切れは期限から 7 日後に消す（読み込み時はメモリだけ、発行時と 60 秒ごとのタイマーではファイルにも）。
@@ -150,16 +150,21 @@ interface Engine {
 
 - SDK（`@modelcontextprotocol/sdk`）を使わず自前で書く。依存を `zen-tts` だけに保つため。扱うのは JSON-RPC 1 通 → JSON 1 通だけで、SSE・セッション・サーバーからの要求は無い。
 - ステートレス。`initialize` の結果も覚えない（現行の版は要求ごとに `_meta` で版を送るので要らない。旧式も `initialize` なしで受ける）。そのため複数のプロセス・再起動をまたいでも同じに動く。
-- 認証・Host / Origin・接続元・本文の上限は server.ts のルートとして通す（MCP 専用の認証は無い）。
-- ツールは「名前・説明・inputSchema・annotations・必要な権限・実行関数」の表（`TOOLS`）。今は全部 `read`。書き込みのツール（`dictionary:write`）を足すときは、`tools/list`・`tools/call` をトークンの権限で絞る。
-- ツールの処理は HTTP のハンドラと同じ関数を呼ぶ（`normalize` は `Synthesizer.normalize`、`list_dictionary` は `Dictionary.toJSON` を絞る）。
+- 認証・Host / Origin・接続元・本文の上限は server.ts のルートとして通す（MCP 専用の認証は無い）。`/mcp` 自体は通常の API の規則で通す。
+- ツールは「名前・説明・inputSchema・annotations・必要な権限・実行関数」の表（`TOOLS`）。権限は `read` と `dictionary:write`。
+- 要求が `dictionary:write` を持つかは、server.ts の `adminAccess`（管理ルートの判定。`requireAuth` もこれを呼ぶ）に `dictionary:write` を渡して決め、`handleMcp` に 1 つの値で渡す。
+  HTTP の辞書の `PUT` が通る条件と判定を二重に書かないため（片方だけ直して食い違うと、MCP から管理トークン相当の書き換えが漏れる・逆に使えなくなる）。
+  `tools/list` は使えるツールだけを返し、権限の無い書き込みツールの `tools/call` は `forbidden` の `isError`（未知のツールの `-32602` とは別）。一覧がトークンで変わるので `cacheScope: "private"`・`ttlMs: 0`。
+- ツールの処理は HTTP のハンドラと同じ関数を呼ぶ（`normalize` は `Synthesizer.normalize`、`list_dictionary` は `Dictionary.toJSON`・`accentsJson` を絞る、書き込みは `setReading`・`deleteReading`・`setAccent`・`deleteAccent`、検査は `checkSurface`・`checkReading`・`checkAccentEntry`・`checkNote`）。
+- `normalize` の `accents` は、既定のエンジンの `describe().options` に `accentDict` があれば、その `optionsKey`（zen-tts なら `zenTts`）の `accentDict` に写して HTTP と同じ検査に通す。検査エラーの `field` は `accents[…]` に直す。
+- `set_accent` はどのエンジンでも通じる共通の項目（語・読み・型・メモ）だけを受け、既存の語のエンジン別の設定（`zenTts`）は残す。エージェントに拍ごとの形状まで書かせないため。
 
 ## 辞書の変更履歴（text/history.ts）
 
 - `dictionary-history.jsonl`（0600）に 1 行 1 件の JSON を追記する。成功した `PUT` / `DELETE /v1/admin/dictionary/{surface}` ごとに 1 件（同じ読みの再 `PUT` でも）。`previous` はユーザー辞書の直前の読みで、組み込み辞書の読みは入れない。
 - 起動時に 1 回読み、新しい 1,000 件をメモリに持つ。JSON として読めない行・形の違う行は飛ばし、warn を 1 行（飛ばした行数）。ファイルの行数はメモリに持ち、1,000 を超えたら新しい 1,000 件だけを原子的に書き直す。
 - 履歴は辞書の変更の記録であって辞書そのものではない（辞書は `readings.tsv`）。なので履歴を書けなくても（ディスクの不具合・権限）辞書の変更は成功させ、warn を 1 行出す。メモリ上の履歴には足すので、設定画面からはその起動の間は見え、次に書き直すときにファイルにも入る。履歴が書けないことで読みの登録まで止まると、本来の用途（読みを直す）が使えなくなるため。
-- `actor` は、発行トークンで通った要求ならそのトークンの id とラベル（発行時のもの）、それ以外は `admin`。`via` は `http`（後で `mcp` が増える）。`note`・`context` はログに出さない。
+- `actor` は、発行トークンで通った要求ならそのトークンの id とラベル（発行時のもの）、それ以外は `admin`。`via` は HTTP なら `http`、MCP のツールなら `mcp`。`note`・`context` はログに出さない。
 - 設定画面の「戻す」は、`previous` があればその読みで `PUT`（`note` に「履歴から戻す」）、無ければ `DELETE`。戻した操作も履歴に残る。
 
 ## アクセント辞書（text/accents.ts）
@@ -173,7 +178,7 @@ interface Engine {
   - 全件を渡さないのは、キャッシュキーに辞書全体が入ると、1 語変えるたびにすべての文のキャッシュが外れるため。文に含まれる語だけなら、外れるのはその語を含む文だけで、保存した語を含まない文のキーはこの機能の前と同じ（キーの版 `v` は上げていない）。
   - 選ぶのは要求全体の文で 1 回（文ごとに変えない）。キャッシュキーは要求単位（全文をまとめた 1 つ）なので、文ごとに選んでもキーの安定は変わらない。
   - 要求の `zenTts.accentDict` が同じ語を持てば保存分は渡さない。件数の上限 100 は要求分だけ。
-  - `/v1/normalize` の `accentHits` は、要求の `accentDict` の語（`request`）を固有オプションの `accentDict` から読む。MCP の `normalize` は `/v1/normalize` から `accentHits` を除いたもの（`Synthesizer.normalize`）。
+  - `/v1/normalize` の `accentHits` は、要求の `accentDict` の語（`request`）を固有オプションの `accentDict` から読む。MCP の `normalize` も `/v1/normalize` と同じ `Synthesizer.normalizeWithAccents` を呼ぶ。
 
 ## systemd（--user）
 

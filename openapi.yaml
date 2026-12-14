@@ -350,7 +350,7 @@ paths:
       summary: MCP（Model Context Protocol）のエンドポイント
       description: |
         JSON-RPC 2.0 のメッセージを 1 つ受け、JSON で 1 つ返す（Streamable HTTP。SSE・セッションは使わない）。GET・DELETE は 405（`Allow: POST`）。
-        対応する版（2026-07-28 と 2025-11-25・2025-06-18・2025-03-26）、メソッド、ツール（normalize・list_dictionary）の引数と結果、JSON-RPC のエラーコードは docs/api.md の「MCP」の節を参照。
+        対応する版（2026-07-28 と 2025-11-25・2025-06-18・2025-03-26）、メソッド、ツール（normalize・list_dictionary・set_reading・delete_reading・set_accent・delete_accent・list_dictionary_history）の引数と結果、JSON-RPC のエラーコードは docs/api.md の「MCP」の節を参照。
         認証・接続元・Host・Origin・Content-Type・本文の上限の失敗は、ほかの API と同じエラー形式で返す。
       requestBody:
         required: true

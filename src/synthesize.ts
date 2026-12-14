@@ -333,7 +333,7 @@ export class Synthesizer {
     });
   }
 
-  /** POST /v1/normalize の本体（MCP の normalize も同じ）。accentHits は含まない（normalizeWithAccents） */
+  /** POST /v1/normalize の本体。accentHits は含まない（HTTP と MCP は normalizeWithAccents を使う） */
   normalize(raw: unknown): Prepared & { text: string } {
     const req = this.validate(raw, false);
     const limit = this.d.engines.get(req.engine)!.sentenceCharLimit?.(req.options) ?? Infinity;
