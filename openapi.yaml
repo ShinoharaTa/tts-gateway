@@ -530,6 +530,8 @@ paths:
       operationId: putReading
       tags: [admin]
       summary: ユーザー辞書の語を追加・更新する（組み込みの語ならユーザー辞書の値で上書き）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
       requestBody:
         required: true
         content:
@@ -557,6 +559,8 @@ paths:
       operationId: deleteReading
       tags: [admin]
       summary: ユーザー辞書の語を消す（組み込みの語は 404）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
       responses:
         '200':
           description: 更新後の辞書
@@ -602,7 +606,9 @@ paths:
       summary: 期限つきの API トークンを発行する
       description: |
         値（token）を返すのはこの応答の 1 回だけ（サーバーはハッシュだけを保存する）。形式は `ttsg_` + id（hex 8 桁）+ `_` + hex 48 桁（全 62 字）。
-        使えるのは通常の API（GET /v1/engines・POST /v1/synthesize・POST /v1/normalize・GET /v1/dictionary）だけで、/v1/admin/* は 401。
+        使えるのは通常の API（GET /v1/engines・POST /v1/synthesize・POST /v1/normalize・GET /v1/dictionary）で、/v1/admin/* は 401。
+        scopes に dictionary:write を入れると、PUT / DELETE /v1/admin/dictionary/{surface} にも使える（ほかの /v1/admin/* は 401 のまま）。
+        scopes は省略で []。配列でなければ 400（scopes must be an array）、dictionary:write 以外を含めば 400（scopes must contain only dictionary:write）、重複は 400（scopes must not contain duplicates）。いずれも field は scopes。
         label は必須で前後の空白を落として 1〜40 字（コードポイント数）、制御文字は不可、同じラベルも可。
         expiresInSec は 3600（1 時間）/ 86400（24 時間）/ 604800（7 日）/ 2592000（30 日）/ 7776000（90 日）/ 31536000（1 年）のどれか、または null（無期限）。無期限のトークンの expiresAt は null で、失効するまで使える。
         期限内のトークンは 20 件まで（超える発行は 400、field なし）。
@@ -1571,7 +1577,7 @@ components:
     ApiToken:
       type: object
       additionalProperties: false
-      required: [id, label, createdAt, expiresAt, lastUsedAt, expired]
+      required: [id, label, createdAt, expiresAt, lastUsedAt, expired, scopes]
       properties:
         id:
           type: string
@@ -1594,6 +1600,13 @@ components:
         expired:
           type: boolean
           description: 期限を過ぎた（期限から 7 日後に一覧から消える）
+        scopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['dictionary:write']
+          description: 権限。dictionary:write があれば PUT / DELETE /v1/admin/dictionary/{surface} にも使える。無ければ []
     ApiTokensResponse:
       type: object
       additionalProperties: false
@@ -1620,10 +1633,17 @@ components:
           type: [integer, 'null']
           enum: [3600, 86400, 604800, 2592000, 7776000, 31536000, null]
           description: 期限までの秒数。null は無期限
+        scopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['dictionary:write']
+          description: 権限。省略は []。dictionary:write は読み辞書の追加・削除（PUT / DELETE /v1/admin/dictionary/{surface}）を許す
     ApiTokenIssued:
       type: object
       additionalProperties: false
-      required: [id, label, createdAt, expiresAt, lastUsedAt, expired, token]
+      required: [id, label, createdAt, expiresAt, lastUsedAt, expired, scopes, token]
       properties:
         id:
           type: string
@@ -1644,6 +1664,13 @@ components:
           format: date-time
         expired:
           type: boolean
+        scopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['dictionary:write']
+          description: 権限。dictionary:write があれば PUT / DELETE /v1/admin/dictionary/{surface} にも使える。無ければ []
         token:
           type: string
           pattern: '^ttsg_[0-9a-f]{8}_[0-9a-f]{48}$'
