@@ -531,7 +531,9 @@ const revertAccent = async e => {
   let msg;
   try {
     if (p !== null) {
-      const body = { reading: p.reading, note: '履歴から戻す' };
+      // メモは辞書に保存されるので元の値を戻す。戻した旨は履歴だけに残る context に書く
+      const body = { reading: p.reading, context: '履歴から戻す' };
+      if (p.note !== undefined) body.note = p.note;
       if (p.accent !== undefined) body.accent = p.accent;
       if (p.zenTts) body.zenTts = p.zenTts;
       await api(path, { method: 'PUT', body });
