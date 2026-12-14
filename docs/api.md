@@ -89,11 +89,21 @@
       ],
       "options": ["emotion", "change", "strength", "speed", "pitch", "latin", "numbers", "accentDict", "accentSettings"],
       "emotions": ["neutral", "happy", "sad", "angry", "apologetic"],
-      "curves": ["ease", "linear", "fast-start", "late-surge", "switch", "steps", "hill", "valley", "wave"]
+      "curves": ["ease", "linear", "fast-start", "late-surge", "switch", "steps", "hill", "valley", "wave"],
+      "capabilities": {
+        "emotions": ["neutral", "happy", "sad", "angry", "apologetic"],
+        "emotionMix": true,
+        "emotionStrength": { "min": 0, "max": 2, "default": 1 },
+        "speed": { "min": 0.5, "max": 1.5, "default": 1 },
+        "pitch": { "min": -6, "max": 12, "default": 0 }
+      }
     }
   ]
 }
 ```
+
+`capabilities` は `/v1/synthesize` の共通フィールド（`emotion`・`emotionStrength`・`speed`・`pitch`）への対応と範囲。
+`emotions` は `emotion` に使える感情名、`emotionMix` は比率のオブジェクトで混ぜられるか。対応しない項目は `null`。
 
 ## POST /v1/synthesize
 
@@ -119,7 +129,18 @@
 | `dictionary` | boolean | `true` | 読み辞書（英字 → カタカナ）を通す |
 | `readings` | object | `{}` | この要求だけの読み辞書の追加・上書き。`{ "Foo": "フー" }`。最大 200 語。読みはカタカナ。語・読みはそれぞれ 100 字まで（超えたら 400、`field` は `readings.<語>`） |
 | `cache` | boolean | `true` | `false` でキャッシュを読まず書かない |
+| `emotion` | string / object | `neutral` | 感情。`"happy"` か比率の `{ "happy": 70, "neutral": 30 }`（`"happy"` は `{ "happy": 100 }` と同じ）。使える名前は `capabilities.emotions` |
+| `emotionStrength` | number | `1` | 抑揚の強さ（1 = 標準）。範囲は `capabilities.emotionStrength` |
+| `speed` | number | `1` | 話す速さの倍率（1 = 標準）。範囲は `capabilities.speed` |
+| `pitch` | number | `0` | 声の高さ（半音、0 = 標準）。範囲は `capabilities.pitch` |
 | `zenTts` | object | — | ZEN-TTS 固有のオプション（下表）。`engine` が `zen-tts` 以外なら 400 |
+
+`emotion`・`emotionStrength`・`speed`・`pitch` はエンジンによらない共通フィールドで、検査の段階でエンジン固有のオプションに畳む
+（ZEN-TTS: `emotion` → `zenTts.emotion`、`emotionStrength` → `zenTts.strength`、`speed` → `zenTts.speed`、`pitch` → `zenTts.pitch`）。
+
+- 範囲・感情名の検査は畳んだ後の固有オプションの規則による。400 の `field` は共通側の名前（例 `speed`、`emotion`）。
+- 共通と固有で同じ項目を両方指定したら、値が同じでも 400（例 `{"speed":1.1,"zenTts":{"speed":1.2}}` → `field: speed`、`speed is specified in both speed and zenTts.speed`）。
+- エンジンが対応しない共通フィールドは 400（`<field> is not supported by engine <id>`）。ただし標準値（`emotion: "neutral"`・`emotionStrength: 1`・`speed: 1`・`pitch: 0`）はどのエンジンでも通す。
 
 `zenTts` オブジェクト（ZEN-TTS 1.3.0 の `speak()` のオプションをすべて受ける）:
 
@@ -142,7 +163,7 @@
 ```bash
 curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
   -H 'Content-Type: application/json' \
-  -d '{"text":"GitHub に Claude のコードを push しました。","voice":"marine","format":"mp3","zenTts":{"speed":1.1,"emotion":{"happy":60,"neutral":40}}}' \
+  -d '{"text":"GitHub に Claude のコードを push しました。","voice":"marine","format":"mp3","speed":1.1,"emotion":{"happy":60,"neutral":40}}' \
   -o out.mp3
 ```
 
@@ -171,6 +192,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ## POST /v1/normalize
 
 合成せずに、前処理と読み辞書を通した後の文を返す。リクエストは `/v1/synthesize` と同じ（音声関係のフィールド・`zenTts` などエンジン固有のオプションも無視せず同じ規則で検証する）。
+ただし共通フィールド `emotion`・`emotionStrength`・`speed`・`pitch` は受けない（400 `unknown field`）。速さは `zenTts.speed` で渡す。
 `sentences` は合成と同じ分け方: `maxSentenceChars` とエンジンの上限（ZEN-TTS で `zenTts.speed` < 1 なら `120 × speed` 字）の小さい方で切る。
 
 ```json
@@ -382,6 +404,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ## キャッシュ
 
 キーは sha256(エンジン id・版、声 id とモデルの sha256、前処理・辞書を通した後の文、音声に効くすべてのパラメータ、出力形式)。
+共通フィールド（`emotion`・`emotionStrength`・`speed`・`pitch`）は固有オプションに畳んでからキーを作る。`{"speed":1.1}` と `{"zenTts":{"speed":1.1}}`、`{"emotion":"happy"}` と `{"zenTts":{"emotion":{"happy":100}}}` は同じキー。
 辞書を変えても、その文の読みが変わらなければヒットする。保存先 `TTS_CACHE_DIR`（既定 `~/.cache/tts-gateway/audio`）。
 `cacheMaxMB` を超えたら最終アクセスの古い順に消す。`cacheTtlDays` を過ぎたものも消す。
 キャッシュに当たった要求は、ffmpeg が無くても 200 を返す。

@@ -12,6 +12,31 @@ export type VoiceInfo = { id: string; name: string; installed: boolean; default:
 /** validateOptions が返す、そのエンジンの固有オプション（キャッシュキーにも入る） */
 export type EngineOptions = Record<string, unknown>;
 
+/** POST /v1/synthesize の共通フィールドのうち声に効くもの（docs/api.md）。emotion は比率に揃えたもの（'happy' → { happy: 100 }） */
+export type VoiceParams = {
+  emotion?: Record<string, unknown>;
+  emotionStrength?: unknown;
+  speed?: unknown;
+  pitch?: unknown;
+};
+export type VoiceParamName = keyof VoiceParams;
+
+/** mapVoiceParams の結果。共通フィールドごとに、写す先の固有オプションの項目名とその値。返さない項目はそのエンジンが対応しない */
+export type MappedVoiceParams = Partial<Record<VoiceParamName, { option: string; value: unknown }>>;
+
+export type ValueRange = { min: number; max: number; default: number };
+
+/** GET /v1/engines の capabilities。対応しない項目は null */
+export type VoiceCapabilities = {
+  emotions: string[] | null;
+  emotionMix: boolean | null;
+  emotionStrength: ValueRange | null;
+  speed: ValueRange | null;
+  pitch: ValueRange | null;
+};
+
+export const NO_CAPABILITIES: VoiceCapabilities = { emotions: null, emotionMix: null, emotionStrength: null, speed: null, pitch: null };
+
 export type EngineStatus = {
   id: string;
   /** 読み込み中の声（無ければ null） */
@@ -51,6 +76,13 @@ export interface Engine {
   voices(): VoiceInfo[];
   /** 範囲外・未知は ApiError 400 */
   validateOptions(raw: unknown): EngineOptions;
+  /**
+   * 共通フィールド（emotion・emotionStrength・speed・pitch）を固有オプションに写す。値の検査はしない（写した後の validateOptions で検査する）。
+   * 省略時はどれにも対応しない
+   */
+  mapVoiceParams?(p: VoiceParams): MappedVoiceParams;
+  /** GET /v1/engines の capabilities。省略時は全部 null */
+  capabilities?(): VoiceCapabilities;
   /** 1 文の最大字数の上限（オプションで 1 回の合成の長さが変わるエンジン用。省略時は制限なし） */
   sentenceCharLimit?(opts: EngineOptions): number;
   /** 取得後の検査。読めなければ例外 */

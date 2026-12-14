@@ -17,7 +17,7 @@ import { FfmpegProbe } from './audio/encode.ts';
 import { AudioCache } from './cache.ts';
 import { VERSION, type Config } from './config.ts';
 import { createEngines, MODEL_EXTS, type EngineDeps } from './engines/index.ts';
-import type { Engine } from './engines/types.ts';
+import { NO_CAPABILITIES, type Engine } from './engines/types.ts';
 import { ApiError, conflict, invalid, notFound } from './errors.ts';
 import { log } from './log.ts';
 import { loadCatalog, type CatalogModel } from './models/catalog.ts';
@@ -312,6 +312,7 @@ const engineJson = (app: App, e: Engine): Record<string, unknown> => ({
   sampleRate: e.sampleRate,
   voices: e.voices(),
   ...e.describe(),
+  capabilities: e.capabilities?.() ?? NO_CAPABILITIES,
 });
 
 const enginesJson = (app: App): unknown => {

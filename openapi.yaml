@@ -279,13 +279,13 @@ paths:
       operationId: normalize
       tags: [synthesis]
       summary: 合成せずに、前処理と読み辞書を通した後の文を返す
-      description: リクエストは /v1/synthesize と同じ（音声関係のフィールド・zenTts などエンジン固有のオプションも同じ規則で検証する）。sentences は合成と同じく maxSentenceChars とエンジンの上限（ZEN-TTS で zenTts.speed < 1 なら 120 × speed 字）の小さい方で分ける。
+      description: リクエストは /v1/synthesize と同じ（音声関係のフィールド・zenTts などエンジン固有のオプションも同じ規則で検証する）。ただし共通フィールド emotion・emotionStrength・speed・pitch は受けない（400）。sentences は合成と同じく maxSentenceChars とエンジンの上限（ZEN-TTS で zenTts.speed < 1 なら 120 × speed 字）の小さい方で分ける。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SynthesizeRequest'
+              $ref: '#/components/schemas/NormalizeRequest'
       responses:
         '200':
           description: OK
@@ -912,7 +912,7 @@ components:
     Engine:
       type: object
       additionalProperties: false
-      required: [id, name, version, credit, sampleRate, voices, options]
+      required: [id, name, version, credit, sampleRate, voices, options, capabilities]
       properties:
         id:
           type: string
@@ -947,6 +947,51 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Curve'
+        capabilities:
+          $ref: '#/components/schemas/Capabilities'
+    ValueRange:
+      type: object
+      additionalProperties: false
+      required: [min, max, default]
+      properties:
+        min:
+          type: number
+        max:
+          type: number
+        default:
+          type: number
+    Capabilities:
+      type: object
+      description: /v1/synthesize の共通フィールド（emotion・emotionStrength・speed・pitch）への対応と範囲。対応しない項目は null
+      additionalProperties: false
+      required: [emotions, emotionMix, emotionStrength, speed, pitch]
+      properties:
+        emotions:
+          description: emotion に使える感情名
+          type: [array, 'null']
+          items:
+            type: string
+        emotionMix:
+          description: emotion を比率のオブジェクトで混ぜられるか
+          type: [boolean, 'null']
+        emotionStrength:
+          oneOf:
+            - $ref: '#/components/schemas/ValueRange'
+            - type: 'null'
+        speed:
+          oneOf:
+            - $ref: '#/components/schemas/ValueRange'
+            - type: 'null'
+        pitch:
+          oneOf:
+            - $ref: '#/components/schemas/ValueRange'
+            - type: 'null'
+      examples:
+        - emotions: [neutral, happy, sad, angry, apologetic]
+          emotionMix: true
+          emotionStrength: { min: 0, max: 2, default: 1 }
+          speed: { min: 0.5, max: 1.5, default: 1 }
+          pitch: { min: -6, max: 12, default: 0 }
     EnginesResponse:
       type: object
       additionalProperties: false
@@ -1117,9 +1162,9 @@ components:
             $ref: '#/components/schemas/AccentDictEntry'
         accentSettings:
           $ref: '#/components/schemas/AccentSettings'
-    SynthesizeRequest:
+    RequestFields:
       type: object
-      additionalProperties: false
+      description: /v1/synthesize と /v1/normalize に共通のフィールド
       required: [text]
       properties:
         text:
@@ -1198,11 +1243,51 @@ components:
           default: true
         zenTts:
           $ref: '#/components/schemas/ZenTtsOptions'
+    VoiceParams:
+      type: object
+      description: >-
+        エンジンによらない共通フィールド。検査の段階でエンジン固有のオプションに畳む（ZEN-TTS: emotion → zenTts.emotion、
+        emotionStrength → zenTts.strength、speed → zenTts.speed、pitch → zenTts.pitch）。範囲・感情名は畳んだ後の固有オプションの規則で検査し、
+        400 の field は共通側の名前。共通と固有で同じ項目を両方指定したら値が同じでも 400。エンジンが対応しない項目は 400
+        （標準値 emotion "neutral"・emotionStrength 1・speed 1・pitch 0 はどのエンジンでも通す）。範囲は GET /v1/engines の capabilities
+      properties:
+        emotion:
+          description: '感情名（"happy" は {"happy": 100} と同じ）か比率のオブジェクト'
+          oneOf:
+            - $ref: '#/components/schemas/EmotionName'
+            - $ref: '#/components/schemas/EmotionAmounts'
+          default: neutral
+        emotionStrength:
+          type: number
+          description: 抑揚の強さ（1 = 標準）。ZEN-TTS は 0〜2
+          default: 1
+        speed:
+          type: number
+          description: 話す速さの倍率（1 = 標準）。ZEN-TTS は 0.5〜1.5
+          default: 1
+        pitch:
+          type: number
+          description: 声の高さ（半音、0 = 標準）。ZEN-TTS は -6〜+12
+          default: 0
+    SynthesizeRequest:
+      allOf:
+        - $ref: '#/components/schemas/RequestFields'
+        - $ref: '#/components/schemas/VoiceParams'
+      unevaluatedProperties: false
       examples:
         - text: GitHub に Claude のコードを push しました。
           voice: marine
           format: mp3
-          zenTts: { speed: 1.1, emotion: { happy: 60, neutral: 40 } }
+          speed: 1.1
+          emotion: { happy: 60, neutral: 40 }
+    NormalizeRequest:
+      description: /v1/synthesize と同じ。ただし共通フィールド emotion・emotionStrength・speed・pitch は受けない（400）
+      allOf:
+        - $ref: '#/components/schemas/RequestFields'
+      unevaluatedProperties: false
+      examples:
+        - text: GitHub に Claude のコードを push しました。
+          zenTts: { speed: 0.8 }
     Hit:
       type: object
       additionalProperties: false

@@ -142,9 +142,14 @@ const trySubmit = async ev => {
   const voice = $('try-voice').value || undefined;
   const format = $('try-format').value;
   const emotion = $('try-emotion').value;
-  const zenTts = { speed: Number($('try-speed').value), pitch: Number($('try-pitch').value) };
+  const speed = Number($('try-speed').value);
+  const pitch = Number($('try-pitch').value);
+  // 合成は共通フィールドで送る（zenTts に畳まれ、zenTts で送ったのと同じキャッシュキーになる）
+  const body = { text, voice, format, speed, pitch };
+  if (emotion !== 'neutral') body.emotion = emotion;
+  // /v1/normalize は共通フィールドを受けないので zenTts で送る（速さで 1 文の上限が変わる）
+  const zenTts = { speed, pitch };
   if (emotion !== 'neutral') zenTts.emotion = { [emotion]: 100 };
-  const body = { text, voice, format, zenTts };
   $('try-submit').disabled = true;
   setMsg('try-msg', '合成しています…');
   try {
