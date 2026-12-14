@@ -88,6 +88,7 @@
       <div id="try-normalize" hidden>
         <h3>読み</h3>
         <p class="spoken" id="try-spoken"></p>
+        <p class="muted small" id="try-accents" hidden></p>
         <h3>辞書に無い語</h3>
         <p class="muted" id="try-unknown-empty">ありません。</p>
         <div class="chips" id="try-unknown"></div>
@@ -135,7 +136,7 @@
 
     <section class="card" id="accent-card">
       <h2>アクセント辞書</h2>
-      <p class="muted small">漢字の読み分けやアクセントを登録します。登録した語は、合成のときにエンジンへ渡されます。（合成への反映は次の更新で有効になります）</p>
+      <p class="muted small">漢字の読み分けやアクセントを登録します。登録した語は、合成のときにエンジンへ渡されます。</p>
       <form id="accent-form" class="stack">
         <div class="grid two">
           <label class="field"><span>語</span><input id="accent-surface" required autocomplete="off" autocapitalize="off"></label>

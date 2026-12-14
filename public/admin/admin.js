@@ -185,6 +185,12 @@ const showNormalize = async body => {
   const n = await api('/v1/normalize', { method: 'POST', body });
   $('try-normalize').hidden = false;
   $('try-spoken').textContent = n.spoken;
+  // この文でエンジンに渡るアクセント辞書の語（語（読み・型））
+  const accentHits = n.accentHits ?? [];
+  $('try-accents').hidden = accentHits.length === 0;
+  $('try-accents').textContent = accentHits.length
+    ? `アクセント辞書: ${accentHits.map(a => `${a.surface}（${a.accent === undefined ? a.reading : `${a.reading}・${a.accent}`}）`).join('、')}`
+    : '';
   $('try-unknown-empty').hidden = n.unknownWords.length > 0;
   $('try-unknown').replaceChildren(
     ...n.unknownWords.map(w =>

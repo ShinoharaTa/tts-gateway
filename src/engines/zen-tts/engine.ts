@@ -19,6 +19,7 @@ import { ApiError, invalid } from '../../errors.ts';
 import { log } from '../../log.ts';
 import type { ModelRecord, Registry } from '../../models/registry.ts';
 import type { Settings } from '../../settings.ts';
+import type { AccentEntry } from '../../text/accents.ts';
 import { checkBool, checkEnum, checkInt, checkKeys, checkNumber, checkObject, checkString } from '../../validate.ts';
 import {
   SentenceTooLongError,
@@ -31,6 +32,7 @@ import {
   type VoiceParamName,
   type VoiceParams,
 } from '../types.ts';
+import { withAccents } from './accents.ts';
 
 export const ENGINE_ID = 'zen-tts';
 
@@ -285,6 +287,11 @@ export class ZenTtsEngine implements Engine {
       speed: { ...SPEED_RANGE },
       pitch: { ...PITCH_RANGE },
     };
+  }
+
+  /** 保存したアクセント辞書を accentDict に足す（accents.ts） */
+  withAccents(opts: ZenTtsOptions, entries: AccentEntry[]): ZenTtsOptions {
+    return withAccents(opts, entries);
   }
 
   /** speed < 1 だと同じ字数でも長くなり、1 回の合成の上限（約 23.8 秒）を超える。zen-tts の speakStream と同じく 120 × speed 字に縮める */

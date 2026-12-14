@@ -4,6 +4,7 @@
  */
 import { ApiError } from '../errors.ts';
 import type { ModelRecord } from '../models/registry.ts';
+import type { AccentEntry } from '../text/accents.ts';
 
 export type Credit = { ja: string; en: string; url: string };
 
@@ -85,6 +86,11 @@ export interface Engine {
   capabilities?(): VoiceCapabilities;
   /** 1 文の最大字数の上限（オプションで 1 回の合成の長さが変わるエンジン用。省略時は制限なし） */
   sentenceCharLimit?(opts: EngineOptions): number;
+  /**
+   * 保存したアクセント辞書の語（文に含まれるものだけ。共通層が選ぶ）を、検査済みの固有オプションに合成して返す（opts は変えない）。
+   * 要求で同じ語を指定していればそちらが勝つ。並びは entries に依らず決まる（キャッシュキーにも入る）。省略時は保存した辞書を使わない
+   */
+  withAccents?(opts: EngineOptions, entries: AccentEntry[]): EngineOptions;
   /** 取得後の検査。読めなければ例外 */
   verifyModel(path: string): Promise<{ voiceId: string }>;
   /**

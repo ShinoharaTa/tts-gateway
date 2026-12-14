@@ -329,7 +329,7 @@ paths:
     get:
       operationId: getAccents
       tags: [synthesis]
-      summary: アクセント辞書（保存と管理だけ。合成への適用は #50）
+      summary: アクセント辞書（合成のとき、文に含まれる語をエンジンに渡す）
       responses:
         '200':
           description: OK
@@ -1544,7 +1544,7 @@ components:
     NormalizeResponse:
       type: object
       additionalProperties: false
-      required: [text, spoken, sentences, hits, unknownWords]
+      required: [text, spoken, sentences, hits, unknownWords, accentHits]
       properties:
         text:
           type: string
@@ -1563,6 +1563,30 @@ components:
           description: 辞書に無い、小文字を含む英単語（多い順）
           items:
             $ref: '#/components/schemas/UnknownWord'
+        accentHits:
+          type: array
+          description: >-
+            この文でエンジンに渡るアクセント辞書の語。要求の zenTts.accentDict のうち文に含まれるもの（source: request、要求の順）、
+            続いて保存したアクセント辞書から選んだもの（source: user、語の順）。dictionary: false なら user は出ない。
+            保存した辞書を使わないエンジン（ZEN-TTS 以外）では []
+          items:
+            $ref: '#/components/schemas/AccentHit'
+    AccentHit:
+      type: object
+      additionalProperties: false
+      required: [surface, reading, source]
+      properties:
+        surface:
+          type: string
+        reading:
+          type: string
+        accent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        source:
+          type: string
+          enum: [request, user]
     DictionaryEntry:
       type: object
       additionalProperties: false

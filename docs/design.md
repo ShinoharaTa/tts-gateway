@@ -29,7 +29,7 @@ src/
   text/spoken.ts      # 記号の読み替え
   text/readings.ts    # 読み辞書（コンパイル・適用・当たった語・未知語の抽出）
   text/history.ts     # 辞書の変更履歴（dictionary-history.jsonl。追記、新しい 1,000 件まで）
-  text/accents.ts     # アクセント辞書（accents.json。保存と管理。合成への適用は #50）
+  text/accents.ts     # アクセント辞書（accents.json。保存と管理。合成への適用は synthesize.ts と engines/zen-tts/accents.ts）
   audio/pcm.ts        # trimSilence・無音・音量・連結・WAV 書き出し
   audio/encode.ts     # ffmpeg で各形式へ
   queue.ts            # 同時実行数・待ち行列上限・同一キーの合流
@@ -74,6 +74,7 @@ interface Engine {
   mapVoiceParams?(p: VoiceParams): MappedVoiceParams;  // 共通フィールド → 固有オプションの項目と値（返さない項目は非対応）
   capabilities?(): VoiceCapabilities;  // GET /v1/engines の capabilities（共通フィールドの対応と範囲。省略時は全部 null）
   sentenceCharLimit?(opts: EngineOptions): number;  // 1 文の最大字数（省略時は制限なし）
+  withAccents?(opts: EngineOptions, entries: AccentEntry[]): EngineOptions;  // 保存したアクセント辞書の語を固有オプションに足す（省略時は使わない）
   verifyModel(path: string): Promise<{ voiceId: string }>;  // 取得後の検査。読めなければ例外
   synthesize(sentence: string, voice: ModelRecord, opts: EngineOptions, signal: AbortSignal, slot: number): Promise<Float32Array>;  // slot: 待ち行列のスロット
   status(): EngineStatus;
@@ -173,7 +174,11 @@ interface Engine {
 - `zenTts` の範囲の検査は写さず、zen-tts エンジンの `checkDictEntry`（`zenTts.accentDict` の検査）を呼ぶ。エンジンの範囲が変わっても辞書の検査がずれない。
 - 変更は読み辞書と同じ履歴ファイルに `kind: "accent"` で残し、`value`・`previous` に 1 件まるごとを入れる（「戻す」で `zenTts` まで戻せるように）。
 - 読み辞書に同じ語があると、そちらが先に当たってアクセント辞書は効かない。自動では消さず、応答と一覧の `shadowedByReading` で知らせる。
-- 合成への適用（エンジンに渡す・`/v1/normalize` の `accentHits`）は #50。
+- 合成への適用: 共通層（`synthesize.ts` の `applyAccents`）が、前処理と読み辞書を通した後の文に含まれる語だけを選び、エンジンの `withAccents` で固有オプションに足す（zen-tts は `engines/zen-tts/accents.ts` で `accentDict` の後ろに語の順で）。キャッシュキーは足した後のオプションから作る。
+  - 全件を渡さないのは、キャッシュキーに辞書全体が入ると、1 語変えるたびにすべての文のキャッシュが外れるため。文に含まれる語だけなら、外れるのはその語を含む文だけで、保存した語を含まない文のキーはこの機能の前と同じ（キーの版 `v` は上げていない）。
+  - 選ぶのは要求全体の文で 1 回（文ごとに変えない）。キャッシュキーは要求単位（全文をまとめた 1 つ）なので、文ごとに選んでもキーの安定は変わらない。
+  - 要求の `zenTts.accentDict` が同じ語を持てば保存分は渡さない。件数の上限 100 は要求分だけ。
+  - `/v1/normalize` の `accentHits` は、要求の `accentDict` の語（`request`）を固有オプションの `accentDict` から読む。MCP の `normalize` は `/v1/normalize` から `accentHits` を除いたもの（`Synthesizer.normalize`）。
 
 ## systemd（--user）
 
