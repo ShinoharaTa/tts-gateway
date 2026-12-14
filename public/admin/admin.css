@@ -200,6 +200,7 @@ audio { width: 100%; margin-top: 12px; }
 .list .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .list.dict { max-height: 420px; overflow-y: auto; overscroll-behavior: contain; margin-top: 8px; }
 .list.dict > li { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 6px 10px; }
+.msg:not(:empty) + .list { margin-top: 8px; }
 
 .badge {
   font-size: 12px;

@@ -27,6 +27,7 @@ src/
   synthesize.ts       # 前処理の前段（NFKC・URL 削除）→ 辞書 → 前処理の後段（記号の規則）→ 文分割 → エンジン → 無音処理・連結 → エンコード
   text/spoken.ts      # 記号の読み替え
   text/readings.ts    # 読み辞書（コンパイル・適用・当たった語・未知語の抽出）
+  text/history.ts     # 辞書の変更履歴（dictionary-history.jsonl。追記、新しい 1,000 件まで）
   audio/pcm.ts        # trimSilence・無音・音量・連結・WAV 書き出し
   audio/encode.ts     # ffmpeg で各形式へ
   queue.ts            # 同時実行数・待ち行列上限・同一キーの合流
@@ -51,7 +52,7 @@ test/*.test.ts
 
 | 環境変数 | 既定 | 中身 |
 |---|---|---|
-| `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`、`models.json`、`models/<engine>/<id>.<ext>`、`readings.tsv`（ユーザー辞書）、`api-tokens.json`（発行した API トークン、0600） |
+| `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`、`models.json`、`models/<engine>/<id>.<ext>`、`readings.tsv`（ユーザー辞書）、`api-tokens.json`（発行した API トークン、0600）、`dictionary-history.jsonl`（辞書の変更履歴、0600） |
 | `TTS_CACHE_DIR` | `$XDG_CACHE_HOME/tts-gateway/audio` | 音声キャッシュ |
 
 ## Engine インターフェース
@@ -134,6 +135,14 @@ interface Engine {
 - 期限切れは期限から 7 日後に消す（読み込み時はメモリだけ、発行時と 60 秒ごとのタイマーではファイルにも）。
 - `api-tokens.json` が読めない・形が違うときは起動を止めず空で始め（発行済みは全部 401）、元のファイルを `api-tokens.json.broken` に退避して error を 1 行出す。
 - 失効はメモリから先に消す（即時に 401）。ファイルに書けなければ 500 を返すが、メモリでは消えたまま 60 秒ごとに書き直す。書けないまま再起動するとそのトークンは戻る。
+
+## 辞書の変更履歴（text/history.ts）
+
+- `dictionary-history.jsonl`（0600）に 1 行 1 件の JSON を追記する。成功した `PUT` / `DELETE /v1/admin/dictionary/{surface}` ごとに 1 件（同じ読みの再 `PUT` でも）。`previous` はユーザー辞書の直前の読みで、組み込み辞書の読みは入れない。
+- 起動時に 1 回読み、新しい 1,000 件をメモリに持つ。JSON として読めない行・形の違う行は飛ばし、warn を 1 行（飛ばした行数）。ファイルの行数はメモリに持ち、1,000 を超えたら新しい 1,000 件だけを原子的に書き直す。
+- 履歴は辞書の変更の記録であって辞書そのものではない（辞書は `readings.tsv`）。なので履歴を書けなくても（ディスクの不具合・権限）辞書の変更は成功させ、warn を 1 行出す。メモリ上の履歴には足すので、設定画面からはその起動の間は見え、次に書き直すときにファイルにも入る。履歴が書けないことで読みの登録まで止まると、本来の用途（読みを直す）が使えなくなるため。
+- `actor` は、発行トークンで通った要求ならそのトークンの id とラベル（発行時のもの）、それ以外は `admin`。`via` は `http`（後で `mcp` が増える）。`note`・`context` はログに出さない。
+- 設定画面の「戻す」は、`previous` があればその読みで `PUT`（`note` に「履歴から戻す」）、無ければ `DELETE`。戻した操作も履歴に残る。
 
 ## systemd（--user）
 

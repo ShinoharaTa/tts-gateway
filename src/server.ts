@@ -28,7 +28,8 @@ import { isAllowed, isUnspecified, parseIp } from './net.ts';
 import { SynthQueue } from './queue.ts';
 import { SettingsStore, validateSettingsPatch } from './settings.ts';
 import { Synthesizer } from './synthesize.ts';
-import { Dictionary } from './text/readings.ts';
+import { checkNote, DictionaryHistory, HISTORY_KINDS, type HistoryActor, type HistoryKind, type HistoryVia } from './text/history.ts';
+import { Dictionary, normalizeSurface } from './text/readings.ts';
 import { EXPIRES_IN_SEC, FLUSH_INTERVAL_MS, MAX_LABEL_CHARS, TOKEN_SCOPES, TokenStore, type TokenScope, type TokenView } from './tokens.ts';
 import { charCount, checkKeys, checkObject, checkReading, checkString, checkSurface } from './validate.ts';
 
@@ -40,6 +41,8 @@ export type App = {
   cache: AudioCache;
   queue: SynthQueue;
   dictionary: Dictionary;
+  /** 辞書の変更履歴 */
+  history: DictionaryHistory;
   catalog: CatalogModel[];
   downloader: ModelDownloader;
   synth: Synthesizer;
@@ -60,7 +63,7 @@ export type AppOverrides = {
   isHostAllowed?: (host: string) => boolean;
   protocols?: readonly string[];
   isPortAllowed?: (port: number) => boolean;
-  /** テスト用: 発行トークンの時刻 */
+  /** テスト用: 発行トークン・辞書の変更履歴の時刻 */
   now?: () => number;
 };
 
@@ -77,6 +80,7 @@ export const createApp = async (config: Config, o: AppOverrides = {}): Promise<A
   await cache.init();
   const queue = new SynthQueue({ concurrency: config.concurrency, max: config.queueMax, affinityMaxWaitMs: config.affinityMaxWaitMs });
   const dictionary = await Dictionary.load(join(config.packageDir, 'dict', 'readings.tsv'), join(config.dataDir, 'readings.tsv'));
+  const history = await DictionaryHistory.load(config.dataDir, o.now);
   const catalog = loadCatalog(join(config.packageDir, 'catalog'));
   const downloader = new ModelDownloader({
     registry,
@@ -106,7 +110,7 @@ export const createApp = async (config: Config, o: AppOverrides = {}): Promise<A
   const tokenTimer = setInterval(() => void tokens.tick(), FLUSH_INTERVAL_MS);
   tokenTimer.unref();
   const app: App = {
-    config, engines, registry, settings, cache, queue, dictionary, catalog, downloader, synth, tokens, ffmpeg, startedAt: Date.now(),
+    config, engines, registry, settings, cache, queue, dictionary, history, catalog, downloader, synth, tokens, ffmpeg, startedAt: Date.now(),
     shuttingDown: false,
     close: async () => {
       app.shuttingDown = true;
@@ -442,13 +446,57 @@ const decodeSegment = (s: string): string => {
   }
 };
 
-const putReading = async (app: App, rawSurface: string, raw: unknown): Promise<void> => {
+/** 辞書を変えた人・経路と、履歴に残すメモ（note・context は checkNote を通したもの） */
+export type ChangeMeta = { actor: HistoryActor; via: HistoryVia; note?: string; context?: string };
+
+/** 発行トークンで通った要求（tokenId あり）ならそのトークン、それ以外（環境変数のトークン・認証なし）は admin */
+export const actorOf = (app: App, tokenId: string | undefined): HistoryActor => {
+  if (tokenId === undefined) return { type: 'admin' };
+  return { type: 'token', id: tokenId, label: app.tokens.list().find(t => t.id === tokenId)?.label ?? '' };
+};
+
+/** ユーザー辞書に読みを足す・変えて、履歴に 1 件足す。直前のユーザー辞書の読み（無ければ null）を返す。surface・reading は検査済みのもの */
+export const setReading = async (app: App, surface: string, reading: string, meta: ChangeMeta): Promise<string | null> => {
+  const previous = await app.dictionary.set(surface, reading);
+  await app.history.append({ kind: 'reading', action: 'set', surface, reading, previous, ...meta });
+  return previous;
+};
+
+/** ユーザー辞書から消して、履歴に 1 件足す。消した読みを返す。ユーザー辞書に無ければ null（履歴に足さない） */
+export const deleteReading = async (app: App, surface: string, meta: ChangeMeta): Promise<string | null> => {
+  const previous = await app.dictionary.delete(surface);
+  if (previous === null) return null;
+  await app.history.append({ kind: 'reading', action: 'delete', surface: normalizeSurface(surface), reading: null, previous, ...meta });
+  return previous;
+};
+
+const putReading = async (app: App, rawSurface: string, raw: unknown, f: ReqFields): Promise<string | null> => {
   const surface = checkSurface(rawSurface, 'surface');
   const body = checkObject(raw, '');
-  checkKeys(body, ['reading']);
+  checkKeys(body, ['reading', 'note', 'context']);
   if (body.reading === undefined) throw invalid('reading is required', 'reading');
   const reading = checkReading(checkString(body.reading, 'reading'), 'reading');
-  await app.dictionary.set(surface, reading);
+  const note = checkNote(body.note, 'note');
+  const context = checkNote(body.context, 'context');
+  return setReading(app, surface, reading, {
+    actor: actorOf(app, f.tokenId), via: 'http', ...(note !== undefined ? { note } : {}), ...(context !== undefined ? { context } : {}),
+  });
+};
+
+const MAX_HISTORY_LIMIT = 200;
+
+/** GET /v1/admin/dictionary/history のクエリ */
+const historyQuery = (req: IncomingMessage): { limit: number; kind: HistoryKind | undefined } => {
+  const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
+  const rawLimit = q.get('limit');
+  let limit = 50;
+  if (rawLimit !== null) {
+    limit = /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : 0;
+    if (limit < 1 || limit > MAX_HISTORY_LIMIT) throw invalid(`limit must be an integer between 1 and ${MAX_HISTORY_LIMIT}`, 'limit');
+  }
+  const rawKind = q.get('kind');
+  if (rawKind !== null && !(HISTORY_KINDS as readonly string[]).includes(rawKind)) throw invalid(`kind must be one of ${HISTORY_KINDS.join(', ')}`, 'kind');
+  return { limit, kind: (rawKind ?? undefined) as HistoryKind | undefined };
 };
 
 // ---- ルーティング ----
@@ -617,20 +665,29 @@ const routes: Route[] = [
     },
   },
   {
+    method: 'GET', re: /^\/v1\/admin\/dictionary\/history$/, admin: true, auth: true, scope: 'dictionary:write',
+    run: async (app, req, res) => {
+      await noBody(req);
+      const { limit, kind } = historyQuery(req);
+      sendJson(res, 200, { entries: app.history.list(limit, kind) });
+    },
+  },
+  {
     method: 'PUT', re: /^\/v1\/admin\/dictionary\/([^/]+)$/, admin: true, auth: true, scope: 'dictionary:write',
-    run: async (app, req, res, m) => {
+    run: async (app, req, res, m, f) => {
       const surface = decodeSegment(m[1]!);
-      await putReading(app, surface, await readJson(req));
-      sendJson(res, 200, app.dictionary.toJSON());
+      const previous = await putReading(app, surface, await readJson(req), f);
+      sendJson(res, 200, { ...app.dictionary.toJSON(), previous });
     },
   },
   {
     method: 'DELETE', re: /^\/v1\/admin\/dictionary\/([^/]+)$/, admin: true, auth: true, scope: 'dictionary:write',
-    run: async (app, req, res, m) => {
+    run: async (app, req, res, m, f) => {
       await noBody(req);
       const surface = decodeSegment(m[1]!);
-      if (!(await app.dictionary.delete(surface))) throw notFound(`${surface} is not in the user dictionary`);
-      sendJson(res, 200, app.dictionary.toJSON());
+      const previous = await deleteReading(app, surface, { actor: actorOf(app, f.tokenId), via: 'http' });
+      if (previous === null) throw notFound(`${surface} is not in the user dictionary`);
+      sendJson(res, 200, { ...app.dictionary.toJSON(), previous });
     },
   },
   {

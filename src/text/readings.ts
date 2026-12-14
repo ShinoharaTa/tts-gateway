@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { invalid } from '../errors.ts';
 import { writeAtomic } from '../settings.ts';
 import { EMAIL_RE, URL_RE } from './spoken.ts';
 
@@ -350,6 +351,9 @@ export const parseReadingsTsv = (tsv: string, source: ReadingSource = 'builtin')
     .filter(([surface, reading]) => surface?.trim() && reading && isReading(reading.trim()))
     .map(([surface, reading]) => ({ surface: normalizeSurface(surface!), reading: reading!.trim(), source }));
 
+/** ユーザー辞書の語数の上限（既存の語の更新は上限でも通る） */
+export const MAX_USER_READINGS = 2000;
+
 const USER_TSV_HEADER =
   '# tts-gateway のユーザー辞書。surface<TAB>reading。設定画面か PUT/DELETE /v1/admin/dictionary/{surface} で変える。\n' +
   '# 組み込みの辞書（dict/readings.tsv）と同じ語なら、こちらが優先する。\n';
@@ -404,21 +408,30 @@ export class Dictionary {
     return { version: this.compiled.version, entries: this.compiled.entries() };
   }
 
-  async set(surface: string, reading: string): Promise<void> {
-    const s = normalizeSurface(surface);
-    const key = s.toLowerCase();
-    this.user = [...this.user.filter(r => surfaceKey(r.surface) !== key), { surface: s, reading: reading.trim(), source: 'user' }];
-    await this.save();
+  /** 直前のユーザー辞書の読み（無ければ null） */
+  private userReading(key: string): string | null {
+    return this.user.findLast(r => surfaceKey(r.surface) === key)?.reading ?? null;
   }
 
-  /** ユーザー辞書から消す。無ければ false */
-  async delete(surface: string): Promise<boolean> {
-    const key = surfaceKey(surface);
-    const next = this.user.filter(r => surfaceKey(r.surface) !== key);
-    if (next.length === this.user.length) return false;
-    this.user = next;
+  /** 追加・更新する。直前のユーザー辞書の読み（無ければ null）を返す。新しい語で MAX_USER_READINGS 語を超えるなら 400 */
+  async set(surface: string, reading: string): Promise<string | null> {
+    const s = normalizeSurface(surface);
+    const key = s.toLowerCase();
+    const previous = this.userReading(key);
+    if (previous === null && this.user.length >= MAX_USER_READINGS) throw invalid(`too many dictionary entries (up to ${MAX_USER_READINGS})`);
+    this.user = [...this.user.filter(r => surfaceKey(r.surface) !== key), { surface: s, reading: reading.trim(), source: 'user' }];
     await this.save();
-    return true;
+    return previous;
+  }
+
+  /** ユーザー辞書から消す。消した読みを返す。無ければ null */
+  async delete(surface: string): Promise<string | null> {
+    const key = surfaceKey(surface);
+    const previous = this.userReading(key);
+    if (previous === null) return null;
+    this.user = this.user.filter(r => surfaceKey(r.surface) !== key);
+    await this.save();
+    return previous;
   }
 
   private save(): Promise<void> {

@@ -129,8 +129,8 @@ test('ユーザー辞書が組み込みを上書きし、要求ごとの reading
     assert.equal(req.apply('Claude と Foo と Rust'), 'クロオド と フー と ラスト');
     assert.equal(dict.readings.apply('Foo'), 'Foo', '辞書そのものは変わらない');
     // 削除でユーザーの分が消え、組み込みに戻る
-    assert.equal(await dict.delete('CLAUDE'), true);
-    assert.equal(await dict.delete('Rust'), false, '組み込みの語は消せない');
+    assert.equal(await dict.delete('CLAUDE'), 'クラウド');
+    assert.equal(await dict.delete('Rust'), null, '組み込みの語は消せない');
     assert.equal(dict.readings.apply('Claude'), 'クロード');
     // 読み直しても同じ
     const again = await Dictionary.load(builtinPath, userPath);
