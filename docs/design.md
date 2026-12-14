@@ -70,6 +70,8 @@ interface Engine {
   describe(): Record<string, unknown>; // GET /v1/engines の追加の項目（options・emotions など）
   voices(): VoiceInfo[];               // registry の登録済みモデルから
   validateOptions(raw: unknown): EngineOptions;  // 範囲外・未知は ApiError 400
+  mapVoiceParams?(p: VoiceParams): MappedVoiceParams;  // 共通フィールド → 固有オプションの項目と値（返さない項目は非対応）
+  capabilities?(): VoiceCapabilities;  // GET /v1/engines の capabilities（共通フィールドの対応と範囲。省略時は全部 null）
   sentenceCharLimit?(opts: EngineOptions): number;  // 1 文の最大字数（省略時は制限なし）
   verifyModel(path: string): Promise<{ voiceId: string }>;  // 取得後の検査。読めなければ例外
   synthesize(sentence: string, voice: ModelRecord, opts: EngineOptions, signal: AbortSignal, slot: number): Promise<Float32Array>;  // slot: 待ち行列のスロット
@@ -77,6 +79,11 @@ interface Engine {
   close(): Promise<void>;
 }
 ```
+
+共通フィールド（`emotion`・`emotionStrength`・`speed`・`pitch`）は `validate.ts` で `mapVoiceParams` を通して固有オプションに畳み、
+そのあと `validateOptions` で検査する。キャッシュキーは畳んだ後の固有オプションから作るので、共通で指定しても固有で指定しても同じキーになる。
+`emotion` の文字列は比率 `{ <名前>: 100 }` に揃えてから渡す。同じ項目を両方で指定したら 400、`mapVoiceParams` が返さない項目は
+標準値（`neutral`・`1`・`1`・`0`）以外 400。`/v1/normalize` は共通フィールドを受けない。
 
 将来の VOICEVOX は、VOICEVOX Engine（別プロセスの HTTP）を叩く adapter として `engines/voicevox/` に足す。
 固有オプションは `voicevox` キー。モデル管理をしないエンジンは `voices()` を自分で返す。
