@@ -383,6 +383,97 @@ const removeReading = async surface => {
   } catch (e) {
     setMsg('dict-msg', errText(e), 'error');
   }
+  await Promise.all([loadAccents(), loadHistory()]);
+};
+
+// ---- アクセント辞書 ----
+
+let accentEntries = [];
+
+/** 同じ語の判定（サーバーと同じく NFKC + 大文字小文字の同一視） */
+const accentKey = s => s.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+const accentType = a => (a === undefined || a === null ? 'おまかせ' : `${a} 型`);
+
+const renderAccents = () => {
+  $('accents').replaceChildren(
+    ...(accentEntries.length
+      ? accentEntries.map(e =>
+          h(
+            'li',
+            {},
+            h(
+              'div',
+              { class: 'head' },
+              h('span', { class: 'name' }, e.surface),
+              h('span', {}, e.reading),
+              h('span', { class: `badge ${e.accent === undefined ? 'builtin' : 'user'}` }, accentType(e.accent)),
+              e.zenTts ? h('span', { class: 'badge builtin' }, '詳細設定あり') : null,
+            ),
+            e.note ? h('span', { class: 'muted small' }, e.note) : null,
+            e.shadowedByReading ? h('span', { class: 'small warn' }, `読み辞書が先に当たるため、この登録は効きません（読み辞書: ${e.shadowedByReading}）`) : null,
+            h(
+              'div',
+              { class: 'actions' },
+              h('button', { type: 'button', class: 'ghost small-button', onclick: () => editAccent(e) }, '編集'),
+              h('button', { type: 'button', class: 'ghost danger small-button', onclick: () => removeAccent(e.surface) }, '削除'),
+            ),
+          ),
+        )
+      : [h('li', { class: 'muted' }, 'まだ登録はありません。')]),
+  );
+};
+
+const loadAccents = async () => {
+  try {
+    const d = await api('/v1/accents');
+    accentEntries = d.entries;
+    renderAccents();
+  } catch (e) {
+    setMsg('accent-msg', errText(e), 'error');
+  }
+};
+
+const editAccent = e => {
+  $('accent-surface').value = e.surface;
+  $('accent-reading').value = e.reading;
+  $('accent-type').value = e.accent ?? '';
+  $('accent-note').value = e.note ?? '';
+  $('accent-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('accent-reading').focus({ preventScroll: true });
+};
+
+const saveAccent = async ev => {
+  ev.preventDefault();
+  const surface = $('accent-surface').value.trim();
+  const body = { reading: $('accent-reading').value.trim() };
+  const type = $('accent-type').value.trim();
+  if (type !== '') body.accent = Number(type);
+  const note = $('accent-note').value.trim();
+  if (note) body.note = note;
+  // 画面で編集しない詳細設定（zenTts）は、登録済みの語なら受け取ったまま送り返す（PUT は全体の置き換え）
+  const current = accentEntries.find(x => accentKey(x.surface) === accentKey(surface));
+  if (current?.zenTts) body.zenTts = current.zenTts;
+  try {
+    await api(`/v1/admin/accents/${encodeURIComponent(surface)}`, { method: 'PUT', body });
+    $('accent-form').reset();
+    await loadAccents();
+    setMsg('accent-msg', `${surface} → ${body.reading}（${accentType(body.accent)}）を登録しました`, 'ok');
+  } catch (e) {
+    setMsg('accent-msg', errText(e), 'error');
+  }
+  await loadHistory();
+};
+
+const removeAccent = async surface => {
+  if (!confirm(`「${surface}」をアクセント辞書から削除しますか？`)) return;
+  try {
+    const d = await api(`/v1/admin/accents/${encodeURIComponent(surface)}`, { method: 'DELETE' });
+    accentEntries = d.entries;
+    renderAccents();
+    setMsg('accent-msg', `${surface} をアクセント辞書から消しました`, 'ok');
+  } catch (e) {
+    setMsg('accent-msg', errText(e), 'error');
+  }
   await loadHistory();
 };
 
@@ -402,6 +493,9 @@ const loadHistory = async () => {
   }
 };
 
+/** アクセント辞書の 1 件（読み・型）。無ければ（なし） */
+const accentText = a => (a ? `${a.reading}・${accentType(a.accent)}` : NONE);
+
 const historyItem = e =>
   h(
     'li',
@@ -413,7 +507,7 @@ const historyItem = e =>
       h('span', { class: 'badge builtin' }, HISTORY_KIND[e.kind] ?? e.kind),
       h('span', { class: `badge ${e.action === 'delete' ? 'error' : 'user'}` }, e.action === 'delete' ? '削除' : '追加・変更'),
     ),
-    h('span', {}, `${e.previous ?? NONE} → ${e.reading ?? NONE}`),
+    h('span', {}, e.kind === 'accent' ? `${accentText(e.previous)} → ${accentText(e.value)}` : `${e.previous ?? NONE} → ${e.reading ?? NONE}`),
     h(
       'div',
       { class: 'head' },
@@ -424,8 +518,35 @@ const historyItem = e =>
     h('div', { class: 'actions' }, h('button', { type: 'button', class: 'ghost small-button', onclick: () => revertHistory(e) }, '戻す')),
   );
 
+/** アクセント辞書の変更を戻す。前の 1 件があれば（zenTts も含めて）PUT、無ければ DELETE */
+const revertAccent = async e => {
+  const when = fmtTime(e.at);
+  const p = e.previous;
+  const ok =
+    p !== null
+      ? confirm(`${when} の変更を戻し、「${e.surface}」のアクセントを「${accentText(p)}」にします。よろしいですか？`)
+      : confirm(`${when} の変更を戻し、「${e.surface}」をアクセント辞書から削除します。よろしいですか？`);
+  if (!ok) return;
+  const path = `/v1/admin/accents/${encodeURIComponent(e.surface)}`;
+  let msg;
+  try {
+    if (p !== null) {
+      const body = { reading: p.reading, note: '履歴から戻す' };
+      if (p.accent !== undefined) body.accent = p.accent;
+      if (p.zenTts) body.zenTts = p.zenTts;
+      await api(path, { method: 'PUT', body });
+    } else await api(path, { method: 'DELETE' });
+    msg = [p !== null ? `${e.surface} を ${accentText(p)} に戻しました` : `${e.surface} をアクセント辞書から消しました`, 'ok'];
+  } catch (err) {
+    msg = [errText(err), 'error'];
+  }
+  await Promise.all([loadAccents(), loadHistory()]);
+  setMsg('history-msg', ...msg);
+};
+
 /** その変更の前の状態に戻す。前の読みがあれば PUT、無ければ DELETE（戻した操作も履歴に残る） */
 const revertHistory = async e => {
+  if (e.kind === 'accent') return revertAccent(e);
   const when = fmtTime(e.at);
   const ok =
     e.previous !== null
@@ -442,7 +563,7 @@ const revertHistory = async e => {
     msg = [errText(err), 'error'];
   }
   // 読み直しの後に出す（loadHistory が欄を消すため）
-  await Promise.all([loadDict(), loadHistory()]);
+  await Promise.all([loadDict(), loadAccents(), loadHistory()]);
   setMsg('history-msg', ...msg);
 };
 
@@ -584,7 +705,7 @@ const copyApiToken = async () => {
 
 const loadAll = async () => {
   await loadSettings();
-  await Promise.all([loadStatus(), loadVoices().catch(e => setMsg('try-msg', errText(e), 'error')), loadModels(), loadDict(), loadHistory(), loadApiTokens()]);
+  await Promise.all([loadStatus(), loadVoices().catch(e => setMsg('try-msg', errText(e), 'error')), loadModels(), loadDict(), loadAccents(), loadHistory(), loadApiTokens()]);
 };
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -638,12 +759,15 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {
       setMsg('dict-msg', errText(e), 'error');
     }
-    await loadHistory();
+    // 読み辞書と重なる語の警告も変わる
+    await Promise.all([loadAccents(), loadHistory()]);
   });
   $('dict-filter').addEventListener('input', () => {
     clearTimeout(dictFilterTimer);
     dictFilterTimer = setTimeout(renderDict, 150);
   });
+
+  $('accent-form').addEventListener('submit', saveAccent);
 
   $('apitokens-form').addEventListener('submit', issueApiToken);
   $('apitokens-copy').addEventListener('click', () => void copyApiToken());

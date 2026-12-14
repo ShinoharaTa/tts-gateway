@@ -1629,3 +1629,253 @@ test('辞書の変更履歴: 設定画面に履歴のカードがある', async 
     await c.stop();
   }
 });
+
+// ---- アクセント辞書 ----
+
+type AccentJson = { surface: string; reading: string; accent?: number; note?: string; zenTts?: Record<string, unknown>; shadowedByReading?: string | null };
+type AccentHistoryJson = Omit<HistoryEntryJson, 'reading' | 'previous'> & { value: AccentJson | null; previous: AccentJson | null };
+
+const putAccent = (c: Ctx, surface: string, body: unknown, token?: string): Promise<Response> =>
+  fetch(`${c.base}/v1/admin/accents/${encodeURIComponent(surface)}`, { ...json(body, bearer(token)), method: 'PUT' });
+const deleteAccentReq = (c: Ctx, surface: string, token?: string): Promise<Response> =>
+  fetch(`${c.base}/v1/admin/accents/${encodeURIComponent(surface)}`, { method: 'DELETE', headers: bearer(token) });
+const getAccents = async (c: Ctx, token?: string): Promise<{ version: string; entries: AccentJson[] }> => {
+  const r = await fetch(`${c.base}/v1/accents`, { headers: bearer(token) });
+  assert.equal(r.status, 200);
+  return (await r.json()) as { version: string; entries: AccentJson[] };
+};
+
+test('アクセント辞書: PUT → 再起動 → GET で同じ内容。version が中身で変わる。0600。応答に entry・previous・shadowedByReading', async () => {
+  const { dir, cleanup } = await tempDir();
+  const dataDir = join(dir, 'data');
+  const c = await start({ TTS_DATA_DIR: dataDir });
+  let saved: { version: string; entries: AccentJson[] };
+  try {
+    const empty = await getAccents(c);
+    assert.deepEqual(empty.entries, []);
+    const body = { reading: 'アス', accent: 2, note: 'メモ', zenTts: { contour: [1, 0], phrase: 'split' }, context: '明日は晴れ' };
+    let r = await putAccent(c, '明日', body);
+    assert.equal(r.status, 200);
+    const entry = { surface: '明日', reading: 'アス', accent: 2, note: 'メモ', zenTts: { phrase: 'split', contour: [1, 0] } };
+    assert.deepEqual(await r.json(), { entry, previous: null, shadowedByReading: null });
+    saved = await getAccents(c);
+    assert.deepEqual(saved.entries, [{ ...entry, shadowedByReading: null }]);
+    assert.notEqual(saved.version, empty.version);
+    const path = join(dataDir, 'accents.json');
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    // context は辞書に保存しない
+    assert.ok(!(await readFile(path, 'utf8')).includes('明日は晴れ'));
+    r = await putAccent(c, '明日', { reading: 'あした' });
+    assert.deepEqual(await r.json(), { entry: { surface: '明日', reading: 'あした' }, previous: entry, shadowedByReading: null });
+    const changed = await getAccents(c);
+    assert.notEqual(changed.version, saved.version);
+    saved = changed;
+  } finally {
+    await c.stop();
+  }
+  const again = await start({ TTS_DATA_DIR: dataDir });
+  try {
+    assert.deepEqual(await getAccents(again), saved);
+  } finally {
+    await again.stop();
+    await cleanup();
+  }
+});
+
+test('アクセント辞書: 本文の検査（400 と field）。読みがかな以外・accent の範囲外と小数・zenTts の未知キーと範囲外・note 201 字・未知のキー', async () => {
+  const c = await start();
+  try {
+    for (const [body, field, message] of [
+      [{ reading: 'asu' }, 'reading', 'reading must be kana'],
+      [{ reading: 'アス1' }, 'reading', 'reading must be kana'],
+      [{}, 'reading', 'reading is required'],
+      [{ reading: 'アス', accent: 101 }, 'accent', undefined],
+      [{ reading: 'アス', accent: -1 }, 'accent', undefined],
+      [{ reading: 'アス', accent: 1.5 }, 'accent', 'accent must be an integer'],
+      [{ reading: 'アス', zenTts: { speed: 1 } }, 'zenTts.speed', 'unknown field zenTts.speed'],
+      [{ reading: 'アス', zenTts: { strength: 3 } }, 'zenTts.strength', undefined],
+      [{ reading: 'アス', zenTts: { contour: [4] } }, 'zenTts.contour[0]', undefined],
+      [{ reading: 'アス', note: 'あ'.repeat(201) }, 'note', 'note must be 1 to 200 characters'],
+      [{ reading: 'アス', context: 'あ'.repeat(201) }, 'context', 'context must be 1 to 200 characters'],
+      [{ reading: 'アス', surface: '明日' }, 'surface', 'unknown field surface'],
+      [{ reading: 'アス', foo: 1 }, 'foo', 'unknown field foo'],
+    ] as const) {
+      const r = await putAccent(c, '明日', body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      const e = ((await r.json()) as { error: { code: string; field: string; message: string } }).error;
+      assert.equal(e.code, 'invalid_request');
+      assert.equal(e.field, field, JSON.stringify(body));
+      if (message) assert.equal(e.message, message);
+    }
+    const long = await putAccent(c, 'あ'.repeat(101), { reading: 'ア' });
+    assert.equal(long.status, 400);
+    assert.equal(((await long.json()) as { error: { field: string } }).error.field, 'surface');
+    assert.deepEqual((await getAccents(c)).entries, []);
+    assert.deepEqual(await history(c), []);
+  } finally {
+    await c.stop();
+  }
+});
+
+test('アクセント辞書: 同じ語の判定（全角・半角、大文字小文字）。DELETE は previous を返し、無ければ 404', async () => {
+  const c = await start();
+  try {
+    assert.equal((await putAccent(c, 'Ｚｅｎ', { reading: 'ゼン' })).status, 200);
+    const r = await putAccent(c, 'ZEN', { reading: 'ゼン', accent: 1 });
+    assert.deepEqual(((await r.json()) as { previous: unknown }).previous, { surface: 'Zen', reading: 'ゼン' });
+    assert.deepEqual((await getAccents(c)).entries.map(e => e.surface), ['ZEN']);
+    const d = await deleteAccentReq(c, 'zen');
+    assert.equal(d.status, 200);
+    const dj = (await d.json()) as { version: string; entries: unknown[]; previous: unknown };
+    assert.deepEqual(dj.previous, { surface: 'ZEN', reading: 'ゼン', accent: 1 });
+    assert.deepEqual(dj.entries, []);
+    assert.equal(dj.version, (await getAccents(c)).version);
+    const nf = await deleteAccentReq(c, 'zen');
+    assert.equal(nf.status, 404);
+    assert.equal(await errorCode(nf), 'not_found');
+  } finally {
+    await c.stop();
+  }
+});
+
+test('アクセント辞書: 読み辞書（ユーザー・組み込み）に同じ語があれば shadowedByReading にその読み。自動では消さない', async () => {
+  const c = await start();
+  try {
+    assert.equal((await putDict(c, 'Foo', { reading: 'フー' })).status, 200);
+    let r = await putAccent(c, 'foo', { reading: 'ふう' });
+    assert.equal(((await r.json()) as { shadowedByReading: unknown }).shadowedByReading, 'フー');
+    const builtin = c.app.dictionary.toJSON().entries.find(e => e.source === 'builtin')!;
+    r = await putAccent(c, builtin.surface.toUpperCase(), { reading: 'テスト' });
+    assert.equal(((await r.json()) as { shadowedByReading: unknown }).shadowedByReading, builtin.reading);
+    const list = await getAccents(c);
+    assert.equal(list.entries.find(e => e.surface === 'foo')!.shadowedByReading, 'フー');
+    assert.equal(list.entries.find(e => e.surface === builtin.surface.toUpperCase())!.shadowedByReading, builtin.reading);
+    // 読み辞書から消せば null
+    assert.equal((await fetch(`${c.base}/v1/admin/dictionary/Foo`, { method: 'DELETE' })).status, 200);
+    assert.equal((await getAccents(c)).entries.find(e => e.surface === 'foo')!.shadowedByReading, null);
+    assert.ok(c.app.accents.get('foo'));
+  } finally {
+    await c.stop();
+  }
+});
+
+test('アクセント辞書: PUT / DELETE のたびに履歴が kind: accent で 1 件増え、value・previous が合う。kind で絞り込める', async () => {
+  let t = T0;
+  const c = await start({}, { now: () => t });
+  try {
+    assert.equal((await putDict(c, 'Foo', { reading: 'フー' })).status, 200);
+    t += 1000;
+    assert.equal((await putAccent(c, '明日', { reading: 'アス', accent: 2, note: '初回', context: '明日は' })).status, 200);
+    t += 1000;
+    assert.equal((await putAccent(c, '明日', { reading: 'アシタ', zenTts: { strength: 1 } })).status, 200);
+    t += 1000;
+    assert.equal((await deleteAccentReq(c, '明日')).status, 200);
+    // 無いものの DELETE は履歴に足さない
+    assert.equal((await deleteAccentReq(c, '明日')).status, 404);
+    const h = (await history(c, undefined, '?kind=accent')) as unknown as AccentHistoryJson[];
+    assert.deepEqual(h.map(e => [e.action, e.value, e.previous]), [
+      ['delete', null, { surface: '明日', reading: 'アシタ', zenTts: { strength: 1 } }],
+      ['set', { surface: '明日', reading: 'アシタ', zenTts: { strength: 1 } }, { surface: '明日', reading: 'アス', accent: 2, note: '初回' }],
+      ['set', { surface: '明日', reading: 'アス', accent: 2, note: '初回' }, null],
+    ]);
+    assert.deepEqual(h.at(-1), {
+      id: h.at(-1)!.id, at: '2026-01-01T00:00:01Z', kind: 'accent', action: 'set', surface: '明日',
+      value: { surface: '明日', reading: 'アス', accent: 2, note: '初回' }, previous: null,
+      actor: { type: 'admin' }, via: 'http', note: '初回', context: '明日は',
+    });
+    assert.ok(h.every(e => !('reading' in e)));
+    const readings = await history(c, undefined, '?kind=reading');
+    assert.deepEqual(readings.map(e => [e.kind, e.surface]), [['reading', 'Foo']]);
+    assert.equal((await history(c)).length, 4);
+    // 読み直しても同じ
+    const { DictionaryHistory } = await import('../src/text/history.ts');
+    const again = await DictionaryHistory.load(c.app.config.dataDir);
+    assert.deepEqual(again.list(10, 'accent'), h);
+  } finally {
+    await c.stop();
+  }
+});
+
+test('アクセント辞書: zenTts つきの語を zenTts なしの本文で PUT すると zenTts が消える（全体の置き換え）', async () => {
+  const c = await start();
+  try {
+    assert.equal((await putAccent(c, '明日', { reading: 'アス', zenTts: { contour: [1, -1] } })).status, 200);
+    assert.equal((await putAccent(c, '明日', { reading: 'アス', accent: 2 })).status, 200);
+    assert.deepEqual(c.app.accents.get('明日'), { surface: '明日', reading: 'アス', accent: 2 });
+  } finally {
+    await c.stop();
+  }
+});
+
+test('アクセント辞書: 権限（管理・dictionary:write の発行トークンは PUT / DELETE 可、権限なしの発行トークン・TTS_TOKEN は 401）。GET は通常のトークンで読める', async () => {
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN });
+  try {
+    const scoped = await issued(c, ADMIN, { label: '辞書 Bot', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    const plain = await issued(c, ADMIN, { label: 'plain', expiresInSec: 3600 });
+    for (const token of [plain.token, USER, undefined]) {
+      assert.equal((await putAccent(c, '明日', { reading: 'アス' }, token)).status, 401);
+      assert.equal((await deleteAccentReq(c, '明日', token)).status, 401);
+    }
+    assert.equal((await putAccent(c, '明日', { reading: 'アス' }, ADMIN)).status, 200);
+    assert.equal((await deleteAccentReq(c, '明日', scoped.token)).status, 200);
+    assert.equal((await putAccent(c, '明日', { reading: 'アス' }, scoped.token)).status, 200);
+    assert.equal((await deleteAccentReq(c, '明日', ADMIN)).status, 200);
+    const h = (await history(c, ADMIN, '?kind=accent')).map(e => e.actor);
+    assert.deepEqual(h, [{ type: 'admin' }, { type: 'token', id: scoped.id, label: '辞書 Bot' }, { type: 'token', id: scoped.id, label: '辞書 Bot' }, { type: 'admin' }]);
+    for (const token of [USER, ADMIN, plain.token, scoped.token]) await getAccents(c, token);
+    assert.equal((await fetch(`${c.base}/v1/accents`)).status, 401);
+  } finally {
+    await c.stop();
+  }
+});
+
+test('アクセント辞書: 501 件目の新規追加は 400（field なし）、既存の語の更新は通る', async () => {
+  const { dir, cleanup } = await tempDir();
+  const dataDir = join(dir, 'data');
+  await mkdir(dataDir, { recursive: true });
+  const entries = Array.from({ length: 500 }, (_, i) => ({ surface: `w${i}`, reading: 'ダブリュー' }));
+  await writeFile(join(dataDir, 'accents.json'), JSON.stringify({ version: 1, entries }));
+  const c = await start({ TTS_DATA_DIR: dataDir });
+  try {
+    let r = await putAccent(c, 'more', { reading: 'モア' });
+    assert.equal(r.status, 400);
+    assert.deepEqual(((await r.json()) as { error: unknown }).error, { code: 'invalid_request', message: 'too many accent entries (up to 500)' });
+    assert.deepEqual(await history(c), []);
+    r = await putAccent(c, 'w5', { reading: 'ダブリューゴ' });
+    assert.equal(r.status, 200);
+  } finally {
+    await c.stop();
+    await cleanup();
+  }
+});
+
+test('アクセント辞書: 壊れたファイルは .broken に退避して空で始まる', async () => {
+  const { dir, cleanup } = await tempDir();
+  const dataDir = join(dir, 'data');
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(join(dataDir, 'accents.json'), '{bad');
+  const log = captureLog();
+  const c = await start({ TTS_DATA_DIR: dataDir });
+  try {
+    assert.deepEqual((await getAccents(c)).entries, []);
+    assert.equal(await readFile(join(dataDir, 'accents.json.broken'), 'utf8'), '{bad');
+    assert.equal(log.lines.filter(l => l.level === 'error' && l.msg === 'accents.json is unreadable; starting with an empty accent dictionary').length, 1);
+  } finally {
+    log.stop();
+    await c.stop();
+    await cleanup();
+  }
+});
+
+test('アクセント辞書: 設定画面にカードがある', async () => {
+  const c = await start();
+  try {
+    const html = await (await fetch(`${c.base}/admin/`)).text();
+    assert.ok(html.includes('id="accent-card"'));
+    assert.ok(html.indexOf('id="dict-card"') < html.indexOf('id="accent-card"') && html.indexOf('id="accent-card"') < html.indexOf('id="history-card"'));
+    const js = await (await fetch(`${c.base}/admin/admin.js`)).text();
+    assert.ok(js.includes('/v1/admin/accents/'));
+  } finally {
+    await c.stop();
+  }
+});

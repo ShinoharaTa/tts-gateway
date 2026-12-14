@@ -40,7 +40,7 @@ test('append: 形・時刻・新しい順・ファイルは 0600 の JSONL', asy
     t += 1000;
     await h.append(input('Foo', { reading: 'フウ', previous: 'フー', actor: { type: 'token', id: '0123abcd', label: 'bot' }, context: '文' }));
     t += 1000;
-    await h.append(input('Foo', { kind: 'accent', action: 'delete', reading: null, previous: 'フウ' }));
+    await h.append({ kind: 'accent', action: 'delete', surface: 'Foo', value: null, previous: { surface: 'Foo', reading: 'フウ' }, actor: { type: 'admin' }, via: 'http' });
     assert.match(a.id, /^[0-9a-f]{12}$/);
     assert.equal(a.at, '2026-01-01T00:00:01Z');
     assert.deepEqual(Object.keys(a), ['id', 'at', 'kind', 'action', 'surface', 'reading', 'previous', 'actor', 'via', 'note']);
@@ -140,5 +140,36 @@ test('checkNote: trim、空は省く、200 字まで（コードポイント）�
     [1, 'note must be a string'],
   ] as const) {
     assert.throws(() => checkNote(v, 'note'), (e: unknown) => e instanceof ApiError && e.status === 400 && e.field === 'note' && e.message === message);
+  }
+});
+
+test('kind: accent の行は value・previous に 1 件まるごと。読み込み時の形の検査は kind ごと', async () => {
+  const log = capture();
+  const { dir, cleanup } = await tempDir();
+  try {
+    const h = await DictionaryHistory.load(dir, () => T0);
+    const value = { surface: '明日', reading: 'アス', accent: 2, zenTts: { contour: [1, 0] } };
+    const a = await h.append({ kind: 'accent', action: 'set', surface: '明日', value, previous: null, actor: { type: 'admin' }, via: 'mcp', note: 'n' });
+    assert.deepEqual(Object.keys(a), ['id', 'at', 'kind', 'action', 'surface', 'value', 'previous', 'actor', 'via', 'note']);
+    assert.deepEqual(a.kind === 'accent' && a.value, value);
+    const r = await h.append(input('Foo'));
+    const path = join(dir, 'dictionary-history.jsonl');
+    const bad = [
+      // accent なのに読みの文字列
+      { ...a, value: 'アス' },
+      { ...a, previous: 'アス' },
+      { ...a, value: undefined },
+      { ...a, value: { surface: '明日' } },
+      // reading なのに 1 件まるごと
+      { ...r, reading: value },
+      { ...r, previous: value },
+    ];
+    await writeFile(path, [a, r, ...bad].map(e => JSON.stringify(e)).join('\n') + '\n');
+    const again = await DictionaryHistory.load(dir);
+    assert.deepEqual(again.list(10), [r, a]);
+    assert.deepEqual(again.list(10, 'accent'), [a]);
+    assert.equal(log.filter(l => l.level === 'warn')[0]!.count, bad.length);
+  } finally {
+    await cleanup();
   }
 });

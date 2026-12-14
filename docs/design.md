@@ -28,6 +28,7 @@ src/
   text/spoken.ts      # 記号の読み替え
   text/readings.ts    # 読み辞書（コンパイル・適用・当たった語・未知語の抽出）
   text/history.ts     # 辞書の変更履歴（dictionary-history.jsonl。追記、新しい 1,000 件まで）
+  text/accents.ts     # アクセント辞書（accents.json。保存と管理。合成への適用は #50）
   audio/pcm.ts        # trimSilence・無音・音量・連結・WAV 書き出し
   audio/encode.ts     # ffmpeg で各形式へ
   queue.ts            # 同時実行数・待ち行列上限・同一キーの合流
@@ -52,7 +53,7 @@ test/*.test.ts
 
 | 環境変数 | 既定 | 中身 |
 |---|---|---|
-| `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`、`models.json`、`models/<engine>/<id>.<ext>`、`readings.tsv`（ユーザー辞書）、`api-tokens.json`（発行した API トークン、0600）、`dictionary-history.jsonl`（辞書の変更履歴、0600） |
+| `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`、`models.json`、`models/<engine>/<id>.<ext>`、`readings.tsv`（ユーザー辞書）、`api-tokens.json`（発行した API トークン、0600）、`dictionary-history.jsonl`（辞書の変更履歴、0600）、`accents.json`（アクセント辞書、0600） |
 | `TTS_CACHE_DIR` | `$XDG_CACHE_HOME/tts-gateway/audio` | 音声キャッシュ |
 
 ## Engine インターフェース
@@ -143,6 +144,15 @@ interface Engine {
 - 履歴は辞書の変更の記録であって辞書そのものではない（辞書は `readings.tsv`）。なので履歴を書けなくても（ディスクの不具合・権限）辞書の変更は成功させ、warn を 1 行出す。メモリ上の履歴には足すので、設定画面からはその起動の間は見え、次に書き直すときにファイルにも入る。履歴が書けないことで読みの登録まで止まると、本来の用途（読みを直す）が使えなくなるため。
 - `actor` は、発行トークンで通った要求ならそのトークンの id とラベル（発行時のもの）、それ以外は `admin`。`via` は `http`（後で `mcp` が増える）。`note`・`context` はログに出さない。
 - 設定画面の「戻す」は、`previous` があればその読みで `PUT`（`note` に「履歴から戻す」）、無ければ `DELETE`。戻した操作も履歴に残る。
+
+## アクセント辞書（text/accents.ts）
+
+- `accents.json`（0600、`{ "version": 1, "entries": [...] }`）。変更のたびに全体を原子的に書く。読めない・形が違うときは起動を止めず空で始め、`accents.json.broken` に退避して error を 1 行（`api-tokens.json` と同じ）。
+- 1 件は、どのエンジンでも意味が通じる共通の 3 項目（語・読み・アクセント型。とメモ）と、エンジン別の `zenTts`（`phrase`・`strength`・`contour`・`pitch`・`length`）に分けて持つ。語・読み・アクセント型は他のエンジンに替えても渡し方を変えれば使えるが、拍ごとの形状などは zen-tts でしか意味が無いため。エンジンが増えたら、そのエンジンのキーを足す。
+- `zenTts` の範囲の検査は写さず、zen-tts エンジンの `checkDictEntry`（`zenTts.accentDict` の検査）を呼ぶ。エンジンの範囲が変わっても辞書の検査がずれない。
+- 変更は読み辞書と同じ履歴ファイルに `kind: "accent"` で残し、`value`・`previous` に 1 件まるごとを入れる（「戻す」で `zenTts` まで戻せるように）。
+- 読み辞書に同じ語があると、そちらが先に当たってアクセント辞書は効かない。自動では消さず、応答と一覧の `shadowedByReading` で知らせる。
+- 合成への適用（エンジンに渡す・`/v1/normalize` の `accentHits`）は #50。
 
 ## systemd（--user）
 
