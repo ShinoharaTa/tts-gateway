@@ -383,6 +383,67 @@ const removeReading = async surface => {
   } catch (e) {
     setMsg('dict-msg', errText(e), 'error');
   }
+  await loadHistory();
+};
+
+// ---- 辞書の変更履歴 ----
+
+const HISTORY_LIMIT = 20;
+const HISTORY_KIND = { reading: '読み', accent: 'アクセント' };
+const NONE = '（なし）';
+
+const loadHistory = async () => {
+  try {
+    const { entries } = await api(`/v1/admin/dictionary/history?limit=${HISTORY_LIMIT}`);
+    $('history').replaceChildren(...(entries.length ? entries.map(historyItem) : [h('li', { class: 'muted' }, 'まだ変更はありません。')]));
+    setMsg('history-msg', '');
+  } catch (e) {
+    setMsg('history-msg', errText(e), 'error');
+  }
+};
+
+const historyItem = e =>
+  h(
+    'li',
+    {},
+    h(
+      'div',
+      { class: 'head' },
+      h('span', { class: 'name' }, e.surface),
+      h('span', { class: 'badge builtin' }, HISTORY_KIND[e.kind] ?? e.kind),
+      h('span', { class: `badge ${e.action === 'delete' ? 'error' : 'user'}` }, e.action === 'delete' ? '削除' : '追加・変更'),
+    ),
+    h('span', {}, `${e.previous ?? NONE} → ${e.reading ?? NONE}`),
+    h(
+      'div',
+      { class: 'head' },
+      h('span', { class: 'muted small' }, fmtTime(e.at)),
+      h('span', { class: 'muted small' }, e.actor.type === 'token' ? `トークン: ${e.actor.label}` : '管理'),
+    ),
+    e.note ? h('span', { class: 'muted small' }, e.note) : null,
+    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'ghost small-button', onclick: () => revertHistory(e) }, '戻す')),
+  );
+
+/** その変更の前の状態に戻す。前の読みがあれば PUT、無ければ DELETE（戻した操作も履歴に残る） */
+const revertHistory = async e => {
+  const when = fmtTime(e.at);
+  const ok =
+    e.previous !== null
+      ? confirm(`${when} の変更を戻し、「${e.surface}」の読みを「${e.previous}」にします。よろしいですか？`)
+      : confirm(`${when} の変更を戻し、「${e.surface}」をユーザー辞書から削除します（組み込み辞書にある語なら、その読みに戻ります）。よろしいですか？`);
+  if (!ok) return;
+  const path = `/v1/admin/dictionary/${encodeURIComponent(e.surface)}`;
+  let msg;
+  try {
+    if (e.previous !== null) await api(path, { method: 'PUT', body: { reading: e.previous, note: '履歴から戻す' } });
+    else await api(path, { method: 'DELETE' });
+    msg = [e.previous !== null ? `${e.surface} を ${e.previous} に戻しました` : `${e.surface} をユーザー辞書から消しました`, 'ok'];
+  } catch (err) {
+    msg = [errText(err), 'error'];
+  }
+  // 読み直しの後に出す（loadHistory が欄を消すため）
+  await Promise.all([loadDict(), loadHistory()]);
+  setMsg('history-msg', ...msg);
 };
 
 // ---- 設定 ----
@@ -444,6 +505,7 @@ const apiTokenItem = t => {
       h('span', { class: 'name' }, t.label),
       h('span', { class: 'muted small' }, tokenHint(t)),
       t.expired ? h('span', { class: 'badge error' }, '期限切れ') : h('span', { class: 'badge installed' }, '有効'),
+      t.scopes?.includes('dictionary:write') ? h('span', { class: 'badge user' }, '辞書の書き込み') : null,
     ),
     h(
       'div',
@@ -475,7 +537,11 @@ const removeApiToken = async t => {
 
 const issueApiToken = async ev => {
   ev.preventDefault();
-  const body = { label: $('apitokens-label').value.trim(), expiresInSec: $('apitokens-expires').value === '' ? null : Number($('apitokens-expires').value) };
+  const body = {
+    label: $('apitokens-label').value.trim(),
+    expiresInSec: $('apitokens-expires').value === '' ? null : Number($('apitokens-expires').value),
+    scopes: $('apitokens-dict-write').checked ? ['dictionary:write'] : [],
+  };
   $('apitokens-submit').disabled = true;
   try {
     const t = await api('/v1/admin/tokens', { method: 'POST', body });
@@ -483,6 +549,7 @@ const issueApiToken = async ev => {
     $('apitokens-value').value = t.token;
     $('apitokens-new').hidden = false;
     $('apitokens-form').reset();
+    $('apitokens-dict-write').checked = false;
     setMsg('apitokens-msg', '');
     await loadApiTokens();
     $('apitokens-new').scrollIntoView({ block: 'nearest' });
@@ -517,7 +584,7 @@ const copyApiToken = async () => {
 
 const loadAll = async () => {
   await loadSettings();
-  await Promise.all([loadStatus(), loadVoices().catch(e => setMsg('try-msg', errText(e), 'error')), loadModels(), loadDict(), loadApiTokens()]);
+  await Promise.all([loadStatus(), loadVoices().catch(e => setMsg('try-msg', errText(e), 'error')), loadModels(), loadDict(), loadHistory(), loadApiTokens()]);
 };
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -571,6 +638,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {
       setMsg('dict-msg', errText(e), 'error');
     }
+    await loadHistory();
   });
   $('dict-filter').addEventListener('input', () => {
     clearTimeout(dictFilterTimer);

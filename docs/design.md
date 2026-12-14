@@ -28,6 +28,7 @@ src/
   synthesize.ts       # 前処理の前段（NFKC・URL 削除）→ 辞書 → 前処理の後段（記号の規則）→ 文分割 → エンジン → 無音処理・連結 → エンコード
   text/spoken.ts      # 記号の読み替え
   text/readings.ts    # 読み辞書（コンパイル・適用・当たった語・未知語の抽出）
+  text/history.ts     # 辞書の変更履歴（dictionary-history.jsonl。追記、新しい 1,000 件まで）
   audio/pcm.ts        # trimSilence・無音・音量・連結・WAV 書き出し
   audio/encode.ts     # ffmpeg で各形式へ
   queue.ts            # 同時実行数・待ち行列上限・同一キーの合流
@@ -52,7 +53,7 @@ test/*.test.ts
 
 | 環境変数 | 既定 | 中身 |
 |---|---|---|
-| `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`、`models.json`、`models/<engine>/<id>.<ext>`、`readings.tsv`（ユーザー辞書）、`api-tokens.json`（発行した API トークン、0600） |
+| `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`、`models.json`、`models/<engine>/<id>.<ext>`、`readings.tsv`（ユーザー辞書）、`api-tokens.json`（発行した API トークン、0600）、`dictionary-history.jsonl`（辞書の変更履歴、0600） |
 | `TTS_CACHE_DIR` | `$XDG_CACHE_HOME/tts-gateway/audio` | 音声キャッシュ |
 
 ## Engine インターフェース
@@ -109,7 +110,7 @@ interface Engine {
   （`requestId`・`method`・`path`（クエリを除く）・`status`（応答前に切れたら 0 と `aborted`）・`durationMs`・`remote`・`bytes`）。
   ヘッダ・本文・クエリはログに出さない（トークンを残さない）。ヘルスチェックのパスは `debug`。5xx・未知の例外は `error` で同じ `requestId` を付ける。
   発行した API トークンで認証を通った要求だけ、アクセスログに `tokenId`（公開してよい id）を付ける。
-- API トークンの発行は `api token issued`（`tokenId`・`label`・`expiresAt`）、失効・削除は `api token revoked`（`tokenId`・`label`）、掃除は `api tokens purged`（`count`）を info で出す。トークンの値・ハッシュはどのログにも出さない。
+- API トークンの発行は `api token issued`（`tokenId`・`label`・`expiresAt`・`scopes`）、失効・削除は `api token revoked`（`tokenId`・`label`）、掃除は `api tokens purged`（`count`）を info で出す。トークンの値・ハッシュはどのログにも出さない。
 - `/healthz`・`/health`・`/health/live` は常に 200。`/health/ready` は終了処理中（`App.shuttingDown`）かデータディレクトリに読み書きできなければ 503。
 - `serve` は設定を読んだ直後（`createApp` より前）に SIGINT / SIGTERM を登録する（コンテナの PID 1 では登録前の SIGTERM が無視される）。
   止めるときは `shuttingDown` を立て、待ち受けを閉じ、`app.close()`、終了コード 0。10 秒で終わらなければ終了コード 1。
@@ -122,14 +123,15 @@ interface Engine {
   ダウンロード中は 1 秒ごとに `GET /v1/admin/models` を見る。
 - 試聴: テキスト・声・速さ・高さ・感情・形式 → `/v1/synthesize` → `<audio>` で再生、ダウンロードリンク。`/v1/normalize` の結果（読み・未知語）も出す。未知語は 1 タップで辞書の追加欄に入る。
 - `TTS_ADMIN_TOKEN` / `TTS_TOKEN` があるときは画面でトークンを入力し、`localStorage` に保存して `Authorization` に付ける。
-- API トークン: ラベルと期限（1 時間 / 24 時間 / 7 日 / 30 日 / 90 日 / 1 年 / 無期限）を選んで発行し、値を 1 回だけ表示する（DOM にだけ置き、localStorage などに入れない）。一覧から失効・削除。
-  発行したトークンは管理 API に使えないので、このブラウザのトークンとして使うボタンは付けない。
+- API トークン: ラベルと期限（1 時間 / 24 時間 / 7 日 / 30 日 / 90 日 / 1 年 / 無期限）、「辞書の書き込みを許可」（既定オフ）を選んで発行し、値を 1 回だけ表示する（DOM にだけ置き、localStorage などに入れない）。一覧から失効・削除。`dictionary:write` を持つものに「辞書の書き込み」のバッジ。
+  発行したトークンは管理 API（辞書の書き込みを除く）に使えないので、このブラウザのトークンとして使うボタンは付けない。
 - 外部 CDN を使わない（全部 public/ に置く）。
 
 ## API トークン（tokens.ts）
 
-- 形式は `ttsg_<id 8 桁>_<secret 48 桁>`（hex。secret は 192 bit）。保存するのは `sha256(値全体)`・id・ラベル・時刻だけ。照合は id で引いて `timingSafeEqual`。
-- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API だけ（`/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401）。`TTS_TOKEN` が無い構成では発行しない（409）。
+- 形式は `ttsg_<id 8 桁>_<secret 48 桁>`（hex。secret は 192 bit）。保存するのは `sha256(値全体)`・id・ラベル・時刻・権限（`scopes`）だけ。照合は id で引いて `timingSafeEqual`。
+- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API と、ルート定義に `scope` があり、その権限を持つときの管理ルート（今は `PUT` / `DELETE /v1/admin/dictionary/{surface}` の `dictionary:write` だけ）。ほかの `/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401。
+- 権限は `scopes`（`TOKEN_SCOPES` の順に保存）。`scopes` の無いレコード（権限を足す前の版のファイル）は `[]` として読む。ファイルの `version` は 1 のまま。`TTS_TOKEN` が無い構成では発行しない（409）。
 - 最終使用時刻はメモリで更新し、60 秒ごとのタイマー（`unref`）と `app.close()` でまとめて書く。書けなければ次回に再試行し、warn は失敗が続く間 1 回だけ。
 - 期限切れは期限から 7 日後に消す（読み込み時はメモリだけ、発行時と 60 秒ごとのタイマーではファイルにも）。
 - `api-tokens.json` が読めない・形が違うときは起動を止めず空で始め（発行済みは全部 401）、元のファイルを `api-tokens.json.broken` に退避して error を 1 行出す。
@@ -142,6 +144,14 @@ interface Engine {
 - 認証・Host / Origin・接続元・本文の上限は server.ts のルートとして通す（MCP 専用の認証は無い）。
 - ツールは「名前・説明・inputSchema・annotations・必要な権限・実行関数」の表（`TOOLS`）。今は全部 `read`。書き込みのツール（`dictionary:write`）を足すときは、`tools/list`・`tools/call` をトークンの権限で絞る。
 - ツールの処理は HTTP のハンドラと同じ関数を呼ぶ（`normalize` は `Synthesizer.normalize`、`list_dictionary` は `Dictionary.toJSON` を絞る）。
+
+## 辞書の変更履歴（text/history.ts）
+
+- `dictionary-history.jsonl`（0600）に 1 行 1 件の JSON を追記する。成功した `PUT` / `DELETE /v1/admin/dictionary/{surface}` ごとに 1 件（同じ読みの再 `PUT` でも）。`previous` はユーザー辞書の直前の読みで、組み込み辞書の読みは入れない。
+- 起動時に 1 回読み、新しい 1,000 件をメモリに持つ。JSON として読めない行・形の違う行は飛ばし、warn を 1 行（飛ばした行数）。ファイルの行数はメモリに持ち、1,000 を超えたら新しい 1,000 件だけを原子的に書き直す。
+- 履歴は辞書の変更の記録であって辞書そのものではない（辞書は `readings.tsv`）。なので履歴を書けなくても（ディスクの不具合・権限）辞書の変更は成功させ、warn を 1 行出す。メモリ上の履歴には足すので、設定画面からはその起動の間は見え、次に書き直すときにファイルにも入る。履歴が書けないことで読みの登録まで止まると、本来の用途（読みを直す）が使えなくなるため。
+- `actor` は、発行トークンで通った要求ならそのトークンの id とラベル（発行時のもの）、それ以外は `admin`。`via` は `http`（後で `mcp` が増える）。`note`・`context` はログに出さない。
+- 設定画面の「戻す」は、`previous` があればその読みで `PUT`（`note` に「履歴から戻す」）、無ければ `DELETE`。戻した操作も履歴に残る。
 
 ## systemd（--user）
 

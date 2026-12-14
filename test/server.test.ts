@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
-import { chmod, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -963,7 +963,7 @@ const USER = 'user-token-for-tests';
 
 const bearer = (token?: string): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {});
 
-type Issued = { id: string; label: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; expired: boolean; token: string };
+type Issued = { id: string; label: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; expired: boolean; scopes: string[]; token: string };
 
 const issue = async (c: Ctx, by: string | undefined, body: unknown = { label: 'pixel', expiresInSec: 3600 }): Promise<Response> =>
   fetch(`${c.base}/v1/admin/tokens`, json(body, bearer(by)));
@@ -997,7 +997,7 @@ test('API トークン: 管理トークンで発行し、その値で通常の A
     assert.equal(r.status, 201);
     assert.equal(r.headers.get('cache-control'), 'no-store');
     const t = (await r.json()) as Issued & { hash?: string };
-    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'expired', 'expiresAt', 'id', 'label', 'lastUsedAt', 'token']);
+    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'expired', 'expiresAt', 'id', 'label', 'lastUsedAt', 'scopes', 'token']);
     assert.equal(t.hash, undefined);
     assert.match(t.token, /^ttsg_[0-9a-f]{8}_[0-9a-f]{48}$/);
     assert.equal(t.token.slice(5, 13), t.id);
@@ -1258,6 +1258,373 @@ test('API トークン: expiresInSec に 90 日・1 年・null（無期限）を
     assert.equal((await fetch(`${c.base}/v1/engines`, { headers: bearer(t.token) })).status, 200);
     const list = (await (await fetch(`${c.base}/v1/admin/tokens`, { headers: bearer(ADMIN) })).json()) as { tokens: { label: string; expiresAt: string | null }[] };
     assert.equal(list.tokens.find(x => x.label === 'forever')!.expiresAt, null);
+  } finally {
+    await c.stop();
+  }
+});
+
+/** 読み辞書の PUT / DELETE を token で呼んで status を返す */
+const dictWrites = async (c: Ctx, token: string, surface = 'ScopeTest'): Promise<number[]> => {
+  const put = await fetch(`${c.base}/v1/admin/dictionary/${encodeURIComponent(surface)}`, { ...json({ reading: 'スコープ' }, bearer(token)), method: 'PUT' });
+  await put.arrayBuffer();
+  const del = await fetch(`${c.base}/v1/admin/dictionary/${encodeURIComponent(surface)}`, { method: 'DELETE', headers: bearer(token) });
+  await del.arrayBuffer();
+  return [put.status, del.status];
+};
+
+test('API トークン scopes: dictionary:write があれば辞書の PUT / DELETE が通り、ほかの管理 API は 401、通常 API は通る', async () => {
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN }, { now: () => T0 });
+  const log = captureLog('debug');
+  try {
+    const t = await issued(c, ADMIN, { label: 'dict', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    assert.deepEqual(t.scopes, ['dictionary:write']);
+    const put = await fetch(`${c.base}/v1/admin/dictionary/ScopeTest`, { ...json({ reading: 'スコープ' }, { ...bearer(t.token), 'X-Request-Id': 'rid-scope-put' }), method: 'PUT' });
+    assert.equal(put.status, 200);
+    type Dict = { entries: { surface: string; reading: string; source: string }[] };
+    const entry = (d: Dict) => d.entries.find(e => e.surface === 'ScopeTest');
+    assert.deepEqual(entry((await put.json()) as Dict), { surface: 'ScopeTest', reading: 'スコープ', source: 'user' });
+    assert.equal(entry((await (await fetch(`${c.base}/v1/dictionary`, { headers: bearer(t.token) })).json()) as Dict)?.reading, 'スコープ');
+    const del = await fetch(`${c.base}/v1/admin/dictionary/ScopeTest`, { method: 'DELETE', headers: bearer(t.token) });
+    assert.equal(del.status, 200);
+    assert.equal(entry((await del.json()) as Dict), undefined);
+    assert.deepEqual(await userApis(c, t.token), [200, 200, 200, 200]);
+
+    for (const [method, path, body] of [
+      ['GET', '/v1/admin/status', undefined],
+      ['GET', '/v1/admin/settings', undefined],
+      ['PUT', '/v1/admin/settings', {}],
+      ['GET', '/v1/admin/catalog', undefined],
+      ['GET', '/v1/admin/models', undefined],
+      ['POST', '/v1/admin/models', {}],
+      ['POST', '/v1/admin/models/fake/x/download', undefined],
+      ['DELETE', '/v1/admin/models/fake/x', undefined],
+      ['GET', '/v1/admin/tokens', undefined],
+      ['POST', '/v1/admin/tokens', { label: 'x', expiresInSec: 3600 }],
+      ['DELETE', `/v1/admin/tokens/${t.id}`, undefined],
+      ['DELETE', '/v1/admin/cache', undefined],
+      ['GET', '/v1/admin/dictionary/ScopeTest', undefined],
+      ['GET', '/v1/admin/nope', undefined],
+    ] as const) {
+      const res = await fetch(`${c.base}${path}`, body === undefined ? { method, headers: bearer(t.token) } : { ...json(body, bearer(t.token)), method });
+      assert.equal(res.status, 401, `${method} ${path}`);
+      assert.equal(await errorCode(res), 'unauthorized');
+    }
+    // 管理トークンでは今までどおり通る
+    assert.deepEqual(await dictWrites(c, ADMIN), [200, 200]);
+    // 失効していない
+    assert.equal(c.app.tokens.list().length, 1);
+
+    await waitFor(() => log.lines.some(l => l.msg === 'request' && l.requestId === 'rid-scope-put'));
+    assert.equal(log.lines.find(l => l.msg === 'request' && l.requestId === 'rid-scope-put')!.tokenId, t.id);
+    assert.deepEqual(log.lines.find(l => l.msg === 'api token issued')!.scopes, ['dictionary:write']);
+    assert.ok(!log.raw.join('\n').includes(t.token));
+  } finally {
+    log.stop();
+    await c.stop();
+  }
+});
+
+test('API トークン scopes: scope なしの発行トークンは辞書の PUT / DELETE に 401。構成 C でも scope ありなら通る', async () => {
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN });
+  try {
+    const none = await issued(c, ADMIN, { label: 'none', expiresInSec: 3600 });
+    assert.deepEqual(none.scopes, []);
+    const empty = await issued(c, ADMIN, { label: 'empty', expiresInSec: 3600, scopes: [] });
+    assert.deepEqual(empty.scopes, []);
+    assert.deepEqual(await dictWrites(c, none.token), [401, 401]);
+    assert.deepEqual(await dictWrites(c, empty.token), [401, 401]);
+    // TTS_TOKEN は今までどおり管理 API に 401
+    assert.deepEqual(await dictWrites(c, USER), [401, 401]);
+  } finally {
+    await c.stop();
+  }
+  const cc = await start({ TTS_TOKEN: USER });
+  try {
+    const t = await issued(cc, USER, { label: 'dict', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    assert.deepEqual(await dictWrites(cc, t.token), [200, 200]);
+    assert.equal((await fetch(`${cc.base}/v1/admin/status`, { headers: bearer(t.token) })).status, 401);
+  } finally {
+    await cc.stop();
+  }
+});
+
+test('API トークン scopes: TTS_TOKEN の無い構成（B）では、scope ありのトークンがファイルにあっても辞書の書き込みは 401', async () => {
+  const b = await start({ TTS_ADMIN_TOKEN: ADMIN });
+  try {
+    const { token } = await b.app.tokens.issue('dict', 3600, ['dictionary:write']);
+    assert.deepEqual(await dictWrites(b, token), [401, 401]);
+    assert.deepEqual(await dictWrites(b, ADMIN), [200, 200]);
+  } finally {
+    await b.stop();
+  }
+});
+
+test('API トークン scopes: 期限切れ・失効した scope ありトークンは辞書の書き込みに 401', async () => {
+  let t = T0;
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN }, { now: () => t });
+  try {
+    const short = await issued(c, ADMIN, { label: 'short', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    const long = await issued(c, ADMIN, { label: 'long', expiresInSec: 86400, scopes: ['dictionary:write'] });
+    t = T0 + 3_600_000 - 1;
+    assert.deepEqual(await dictWrites(c, short.token), [200, 200]);
+    t = T0 + 3_600_000;
+    assert.deepEqual(await dictWrites(c, short.token), [401, 401]);
+    assert.deepEqual(await dictWrites(c, long.token), [200, 200]);
+    assert.equal((await fetch(`${c.base}/v1/admin/tokens/${long.id}`, { method: 'DELETE', headers: bearer(ADMIN) })).status, 204);
+    assert.deepEqual(await dictWrites(c, long.token), [401, 401]);
+  } finally {
+    await c.stop();
+  }
+});
+
+test('API トークン scopes: 本文の検査（400 と field）、一覧に scopes が出る', async () => {
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN });
+  try {
+    const cases: [unknown, string][] = [
+      ['dictionary:write', 'scopes must be an array'],
+      [null, 'scopes must be an array'],
+      [{}, 'scopes must be an array'],
+      [['admin'], 'scopes must contain only dictionary:write'],
+      [[1], 'scopes must contain only dictionary:write'],
+      [['dictionary:write', 'dictionary:write'], 'scopes must not contain duplicates'],
+    ];
+    for (const [scopes, message] of cases) {
+      const r = await issue(c, ADMIN, { label: 'a', expiresInSec: 3600, scopes });
+      assert.equal(r.status, 400, JSON.stringify(scopes));
+      assert.deepEqual(await r.json(), { error: { code: 'invalid_request', message, field: 'scopes' } }, JSON.stringify(scopes));
+    }
+    assert.equal(c.app.tokens.list().length, 0);
+    const w = await issued(c, ADMIN, { label: 'w', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    await issued(c, ADMIN, { label: 'n', expiresInSec: 3600 });
+    const list = (await (await fetch(`${c.base}/v1/admin/tokens`, { headers: bearer(ADMIN) })).json()) as { tokens: { id: string; label: string; scopes: string[] }[] };
+    assert.deepEqual(list.tokens.map(x => [x.label, x.scopes]), [['n', []], ['w', ['dictionary:write']]]);
+    assert.equal(list.tokens.find(x => x.label === 'w')!.id, w.id);
+  } finally {
+    await c.stop();
+  }
+});
+
+// ---- 読み辞書の変更履歴 ----
+
+type HistoryEntryJson = {
+  id: string; at: string; kind: string; action: string; surface: string; reading: string | null; previous: string | null;
+  actor: { type: string; id?: string; label?: string }; via: string; note?: string; context?: string;
+};
+
+const putDict = (c: Ctx, surface: string, body: unknown, token?: string): Promise<Response> =>
+  fetch(`${c.base}/v1/admin/dictionary/${encodeURIComponent(surface)}`, { ...json(body, bearer(token)), method: 'PUT' });
+
+const history = async (c: Ctx, token?: string, query = ''): Promise<HistoryEntryJson[]> => {
+  const r = await fetch(`${c.base}/v1/admin/dictionary/history${query}`, { headers: bearer(token) });
+  assert.equal(r.status, 200);
+  return ((await r.json()) as { entries: HistoryEntryJson[] }).entries;
+};
+
+test('辞書の変更履歴: PUT / DELETE のたびに 1 件増え、previous が直前の値。同じ値の再 PUT でも増える。応答に previous', async () => {
+  let t = T0;
+  const c = await start({}, { now: () => t });
+  const path = join(c.app.config.dataDir, 'dictionary-history.jsonl');
+  const lines = async () => (await readFile(path, 'utf8')).split('\n').filter(Boolean).length;
+  try {
+    let r = await putDict(c, 'Foo', { reading: 'フー', note: ' 初回 ', context: 'Foo を読む' });
+    assert.equal(r.status, 200);
+    const d = (await r.json()) as { version: string; entries: unknown[]; previous: string | null };
+    assert.equal(d.previous, null);
+    assert.ok(d.version && Array.isArray(d.entries));
+    assert.equal(await lines(), 1);
+    t += 1000;
+    r = await putDict(c, 'Foo', { reading: 'フウ' });
+    assert.equal(((await r.json()) as { previous: string | null }).previous, 'フー');
+    t += 1000;
+    r = await putDict(c, 'Foo', { reading: 'フウ' });
+    assert.equal(((await r.json()) as { previous: string | null }).previous, 'フウ');
+    assert.equal(await lines(), 3);
+    // 組み込みの語の上書きでも previous は null（組み込みの読みは入れない）
+    t += 1000;
+    r = await putDict(c, 'GitHub', { reading: 'ギッハブ' });
+    assert.equal(((await r.json()) as { previous: string | null }).previous, null);
+    t += 1000;
+    r = await fetch(`${c.base}/v1/admin/dictionary/Foo`, { method: 'DELETE' });
+    assert.equal(r.status, 200);
+    assert.equal(((await r.json()) as { previous: string | null }).previous, 'フウ');
+    // ユーザー辞書に無い語の DELETE は 404 で、履歴に足さない
+    r = await fetch(`${c.base}/v1/admin/dictionary/Foo`, { method: 'DELETE' });
+    assert.equal(r.status, 404);
+    // 400 も足さない
+    r = await putDict(c, 'Bar', { reading: 'ばー' });
+    assert.equal(r.status, 400);
+    assert.equal(await lines(), 5);
+
+    const h = await history(c);
+    assert.deepEqual(h.map(e => [e.action, e.surface, e.reading, e.previous]), [
+      ['delete', 'Foo', null, 'フウ'],
+      ['set', 'GitHub', 'ギッハブ', null],
+      ['set', 'Foo', 'フウ', 'フウ'],
+      ['set', 'Foo', 'フウ', 'フー'],
+      ['set', 'Foo', 'フー', null],
+    ]);
+    assert.equal(h[0]!.at, '2026-01-01T00:00:04Z');
+    assert.deepEqual(h.at(-1), {
+      id: h.at(-1)!.id, at: '2026-01-01T00:00:00Z', kind: 'reading', action: 'set', surface: 'Foo', reading: 'フー', previous: null,
+      actor: { type: 'admin' }, via: 'http', note: '初回', context: 'Foo を読む',
+    });
+    assert.ok(!('note' in h[1]!) && !('context' in h[1]!));
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+  } finally {
+    await c.stop();
+  }
+});
+
+test('辞書の変更履歴: 書けなくても辞書の変更は成功し、warn が 1 行出る', async () => {
+  const c = await start();
+  const log = captureLog();
+  try {
+    await mkdir(join(c.app.config.dataDir, 'dictionary-history.jsonl'), { recursive: true });
+    const r = await putDict(c, 'Foo', { reading: 'フー' });
+    assert.equal(r.status, 200);
+    assert.ok(c.app.dictionary.hasUser('Foo'));
+    const warns = log.lines.filter(l => l.level === 'warn');
+    assert.equal(warns.length, 1);
+    assert.equal(warns[0]!.msg, 'cannot write dictionary-history.jsonl');
+    // メモリ上の履歴には残る
+    assert.equal((await history(c))[0]!.surface, 'Foo');
+  } finally {
+    log.stop();
+    await c.stop();
+  }
+});
+
+test('辞書の変更履歴: note・context の検査（201 字・制御文字・型は 400 と field、200 字と空白だけは通る）。ログに出さない', async () => {
+  const c = await start();
+  const log = captureLog('debug');
+  try {
+    for (const field of ['note', 'context']) {
+      for (const [v, message] of [
+        ['あ'.repeat(201), `${field} must be 1 to 200 characters`],
+        ['a\nb', `${field} must not contain control characters`],
+        ['a\u0007', `${field} must not contain control characters`],
+        [1, `${field} must be a string`],
+      ] as const) {
+        const r = await putDict(c, 'Foo', { reading: 'フー', [field]: v });
+        assert.equal(r.status, 400, `${field} ${String(v).slice(0, 5)}`);
+        assert.deepEqual(((await r.json()) as { error: { field: string; message: string } }).error, { code: 'invalid_request', message, field });
+      }
+      const r = await putDict(c, 'Foo', { reading: 'フー', [field]: 'い'.repeat(200) });
+      assert.equal(r.status, 200);
+      assert.equal((await history(c))[0]![field as 'note'], 'い'.repeat(200));
+      const blank = await putDict(c, 'Foo', { reading: 'フー', [field]: '   ' });
+      assert.equal(blank.status, 200);
+      assert.ok(!(field in (await history(c))[0]!));
+    }
+    assert.equal((await history(c)).length, 4);
+    await waitFor(() => log.lines.filter(l => l.msg === 'request').length >= 14);
+    assert.ok(!log.raw.join('\n').includes('いいいい'));
+  } finally {
+    log.stop();
+    await c.stop();
+  }
+});
+
+test('辞書の変更履歴: actor は管理トークンなら admin、dictionary:write の発行トークンなら token + id + ラベル', async () => {
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN }, { now: () => T0 });
+  try {
+    const t = await issued(c, ADMIN, { label: '辞書 Bot', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    assert.equal((await putDict(c, 'Foo', { reading: 'フー' }, ADMIN)).status, 200);
+    assert.equal((await putDict(c, 'Foo', { reading: 'フウ', note: 'Bot から' }, t.token)).status, 200);
+    assert.equal((await fetch(`${c.base}/v1/admin/dictionary/Foo`, { method: 'DELETE', headers: bearer(t.token) })).status, 200);
+    const h = await history(c, ADMIN);
+    assert.deepEqual(h.map(e => e.actor), [
+      { type: 'token', id: t.id, label: '辞書 Bot' },
+      { type: 'token', id: t.id, label: '辞書 Bot' },
+      { type: 'admin' },
+    ]);
+    assert.equal(h[1]!.note, 'Bot から');
+  } finally {
+    await c.stop();
+  }
+  // 構成 C（TTS_TOKEN だけ）の TTS_TOKEN も admin
+  const cc = await start({ TTS_TOKEN: USER });
+  try {
+    assert.equal((await putDict(cc, 'Foo', { reading: 'フー' }, USER)).status, 200);
+    assert.deepEqual((await history(cc, USER))[0]!.actor, { type: 'admin' });
+  } finally {
+    await cc.stop();
+  }
+});
+
+test('辞書の変更履歴: GET の認証（管理・権限つき発行トークンは 200、権限なし発行トークン・TTS_TOKEN は 401）と limit・kind の検査、新しい順', async () => {
+  let t = T0;
+  const c = await start({ TTS_TOKEN: USER, TTS_ADMIN_TOKEN: ADMIN }, { now: () => t });
+  try {
+    const scoped = await issued(c, ADMIN, { label: 'dict', expiresInSec: 3600, scopes: ['dictionary:write'] });
+    const plain = await issued(c, ADMIN, { label: 'plain', expiresInSec: 3600 });
+    for (let i = 0; i < 60; i++) {
+      t += 1000;
+      assert.equal((await putDict(c, `w${i}`, { reading: 'ダブリュー' }, ADMIN)).status, 200);
+    }
+    const url = (q = '') => `${c.base}/v1/admin/dictionary/history${q}`;
+    assert.equal((await history(c, ADMIN)).length, 50);
+    assert.equal((await history(c, scoped.token)).length, 50);
+    for (const token of [plain.token, USER, undefined]) {
+      const r = await fetch(url(), { headers: bearer(token) });
+      assert.equal(r.status, 401);
+      assert.equal(await errorCode(r), 'unauthorized');
+    }
+    const all = await history(c, ADMIN, '?limit=200');
+    assert.equal(all.length, 60);
+    assert.deepEqual(all.slice(0, 3).map(e => e.surface), ['w59', 'w58', 'w57']);
+    assert.ok(all.every((e, i) => i === 0 || all[i - 1]!.at >= e.at));
+    assert.equal((await history(c, ADMIN, '?limit=1'))[0]!.surface, 'w59');
+    assert.equal((await history(c, ADMIN, '?kind=reading&limit=3')).length, 3);
+    assert.deepEqual(await history(c, ADMIN, '?kind=accent'), []);
+    for (const [q, field] of [
+      ['?limit=0', 'limit'], ['?limit=201', 'limit'], ['?limit=abc', 'limit'], ['?limit=', 'limit'], ['?limit=1.5', 'limit'], ['?limit=-1', 'limit'],
+      ['?kind=x', 'kind'], ['?kind=', 'kind'],
+    ] as const) {
+      const r = await fetch(url(q), { headers: bearer(ADMIN) });
+      assert.equal(r.status, 400, q);
+      assert.equal(((await r.json()) as { error: { field: string } }).error.field, field, q);
+    }
+    // ほかのメソッドは 405
+    const post = await fetch(url(), { ...json({}, bearer(ADMIN)) });
+    assert.equal(post.status, 405);
+  } finally {
+    await c.stop();
+  }
+});
+
+test('ユーザー辞書は 2,000 語まで: 2,001 語目の新規追加は 400（field なし）、既存の語の更新は通る', async () => {
+  const { dir, cleanup } = await tempDir();
+  const dataDir = join(dir, 'data');
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(join(dataDir, 'readings.tsv'), Array.from({ length: 2000 }, (_, i) => `limit${i}\tリミット\n`).join(''));
+  const c = await start({ TTS_DATA_DIR: dataDir });
+  try {
+    let r = await putDict(c, 'OneMore', { reading: 'ワンモア' });
+    assert.equal(r.status, 400);
+    assert.deepEqual(((await r.json()) as { error: unknown }).error, { code: 'invalid_request', message: 'too many dictionary entries (up to 2000)' });
+    assert.ok(!c.app.dictionary.hasUser('OneMore'));
+    assert.deepEqual(await history(c), []);
+    r = await putDict(c, 'limit5', { reading: 'リミットゴ' });
+    assert.equal(r.status, 200);
+    assert.equal(((await r.json()) as { previous: string | null }).previous, 'リミット');
+    // 消せば 1 語足せる
+    assert.equal((await fetch(`${c.base}/v1/admin/dictionary/limit0`, { method: 'DELETE' })).status, 200);
+    assert.equal((await putDict(c, 'OneMore', { reading: 'ワンモア' })).status, 200);
+  } finally {
+    await c.stop();
+    await cleanup();
+  }
+});
+
+test('辞書の変更履歴: 設定画面に履歴のカードがある', async () => {
+  const c = await start();
+  try {
+    const html = await (await fetch(`${c.base}/admin/`)).text();
+    assert.ok(html.includes('id="history-card"'));
+    assert.ok(html.includes('辞書の変更履歴'));
+    const js = await (await fetch(`${c.base}/admin/admin.js`)).text();
+    assert.ok(js.includes('/v1/admin/dictionary/history'));
   } finally {
     await c.stop();
   }

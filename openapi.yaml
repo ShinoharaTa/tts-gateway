@@ -568,6 +568,50 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '421':
           $ref: '#/components/responses/MisdirectedRequest'
+  /v1/admin/dictionary/history:
+    get:
+      operationId: listDictionaryHistory
+      tags: [admin]
+      summary: 辞書の変更履歴（新しい順）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークンでも通る（TTS_TOKEN が設定されているときだけ）。
+        履歴は新しい 1,000 件まで残る。
+      parameters:
+        - name: limit
+          in: query
+          description: 件数（範囲外・整数でなければ 400、field は limit）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: kind
+          in: query
+          description: 種類で絞る（ほかの値は 400、field は kind）
+          schema:
+            type: string
+            enum: [reading, accent]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DictionaryHistoryEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '421':
+          $ref: '#/components/responses/MisdirectedRequest'
   /v1/admin/dictionary/{surface}:
     parameters:
       - name: surface
@@ -582,6 +626,10 @@ paths:
       operationId: putReading
       tags: [admin]
       summary: ユーザー辞書の語を追加・更新する（組み込みの語ならユーザー辞書の値で上書き）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
+        ユーザー辞書は 2,000 語まで。超える新しい語は 400（field なし、too many dictionary entries (up to 2000)）。既存の語の更新は通る。
+        成功すると変更履歴に 1 件足す（同じ読みの再 PUT でも足す）。
       requestBody:
         required: true
         content:
@@ -590,11 +638,11 @@ paths:
               $ref: '#/components/schemas/ReadingPut'
       responses:
         '200':
-          description: 更新後の辞書
+          description: 更新後の辞書と、直前のユーザー辞書の読み（previous）
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DictionaryResponse'
+                $ref: '#/components/schemas/DictionaryChangeResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -609,13 +657,16 @@ paths:
       operationId: deleteReading
       tags: [admin]
       summary: ユーザー辞書の語を消す（組み込みの語は 404）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
+        成功すると変更履歴に 1 件足す（404 では足さない）。本文は取らない。
       responses:
         '200':
-          description: 更新後の辞書
+          description: 更新後の辞書と、消した読み（previous）
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DictionaryResponse'
+                $ref: '#/components/schemas/DictionaryChangeResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -654,7 +705,9 @@ paths:
       summary: 期限つきの API トークンを発行する
       description: |
         値（token）を返すのはこの応答の 1 回だけ（サーバーはハッシュだけを保存する）。形式は `ttsg_` + id（hex 8 桁）+ `_` + hex 48 桁（全 62 字）。
-        使えるのは通常の API（GET /v1/engines・POST /v1/synthesize・POST /v1/normalize・GET /v1/dictionary）だけで、/v1/admin/* は 401。
+        使えるのは通常の API（GET /v1/engines・POST /v1/synthesize・POST /v1/normalize・GET /v1/dictionary）で、/v1/admin/* は 401。
+        scopes に dictionary:write を入れると、PUT / DELETE /v1/admin/dictionary/{surface} にも使える（ほかの /v1/admin/* は 401 のまま）。
+        scopes は省略で []。配列でなければ 400（scopes must be an array）、dictionary:write 以外を含めば 400（scopes must contain only dictionary:write）、重複は 400（scopes must not contain duplicates）。いずれも field は scopes。
         label は必須で前後の空白を落として 1〜40 字（コードポイント数）、制御文字は不可、同じラベルも可。
         expiresInSec は 3600（1 時間）/ 86400（24 時間）/ 604800（7 日）/ 2592000（30 日）/ 7776000（90 日）/ 31536000（1 年）のどれか、または null（無期限）。無期限のトークンの expiresAt は null で、失効するまで使える。
         期限内のトークンは 20 件まで（超える発行は 400、field なし）。
@@ -1357,6 +1410,83 @@ components:
           type: string
           maxLength: 100
           pattern: '^[\p{Script=Katakana}ー・ ]+$'
+        note:
+          type: string
+          maxLength: 200
+          description: 変更のメモ（履歴に残す）。前後の空白を落として 200 字（コードポイント数）まで、制御文字（改行・タブを含む）は 400、空白だけなら省略と同じ
+        context:
+          type: string
+          maxLength: 200
+          description: その語が出てきた文など（履歴に残す）。検査は note と同じ
+    DictionaryChangeResponse:
+      type: object
+      additionalProperties: false
+      required: [version, entries, previous]
+      properties:
+        version:
+          type: string
+          description: 置き換えに使う読みの sha256
+          pattern: '^[0-9a-f]{64}$'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DictionaryEntry'
+        previous:
+          type: [string, 'null']
+          description: 直前のユーザー辞書の読み（無ければ null。組み込み辞書の読みは入れない）
+    DictionaryHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, at, kind, action, surface, reading, previous, actor, via]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{12}$'
+        at:
+          type: string
+          format: date-time
+          examples: ['2026-12-01T03:00:00Z']
+        kind:
+          type: string
+          enum: [reading, accent]
+        action:
+          type: string
+          enum: [set, delete]
+        surface:
+          type: string
+        reading:
+          type: [string, 'null']
+          description: set の新しい読み。delete は null
+        previous:
+          type: [string, 'null']
+          description: 直前のユーザー辞書の読み（無ければ null）
+        actor:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [type]
+              properties:
+                type:
+                  const: admin
+            - type: object
+              additionalProperties: false
+              required: [type, id, label]
+              properties:
+                type:
+                  const: token
+                id:
+                  type: string
+                  pattern: '^[0-9a-f]{8}$'
+                label:
+                  type: string
+          description: 発行トークンで変えたら token（id とラベル）、それ以外（環境変数のトークン・認証なし）は admin
+        via:
+          type: string
+          enum: [http, mcp]
+        note:
+          type: string
+        context:
+          type: string
     EngineStatus:
       type: object
       additionalProperties: false
@@ -1649,7 +1779,7 @@ components:
     ApiToken:
       type: object
       additionalProperties: false
-      required: [id, label, createdAt, expiresAt, lastUsedAt, expired]
+      required: [id, label, createdAt, expiresAt, lastUsedAt, expired, scopes]
       properties:
         id:
           type: string
@@ -1672,6 +1802,13 @@ components:
         expired:
           type: boolean
           description: 期限を過ぎた（期限から 7 日後に一覧から消える）
+        scopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['dictionary:write']
+          description: 権限。dictionary:write があれば PUT / DELETE /v1/admin/dictionary/{surface} にも使える。無ければ []
     ApiTokensResponse:
       type: object
       additionalProperties: false
@@ -1698,10 +1835,17 @@ components:
           type: [integer, 'null']
           enum: [3600, 86400, 604800, 2592000, 7776000, 31536000, null]
           description: 期限までの秒数。null は無期限
+        scopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['dictionary:write']
+          description: 権限。省略は []。dictionary:write は読み辞書の追加・削除（PUT / DELETE /v1/admin/dictionary/{surface}）を許す
     ApiTokenIssued:
       type: object
       additionalProperties: false
-      required: [id, label, createdAt, expiresAt, lastUsedAt, expired, token]
+      required: [id, label, createdAt, expiresAt, lastUsedAt, expired, scopes, token]
       properties:
         id:
           type: string
@@ -1722,6 +1866,13 @@ components:
           format: date-time
         expired:
           type: boolean
+        scopes:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: ['dictionary:write']
+          description: 権限。dictionary:write があれば PUT / DELETE /v1/admin/dictionary/{surface} にも使える。無ければ []
         token:
           type: string
           pattern: '^ttsg_[0-9a-f]{8}_[0-9a-f]{48}$'

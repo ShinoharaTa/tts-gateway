@@ -7,7 +7,7 @@
 - 認証: 環境変数 `TTS_TOKEN` を設定したときだけ、`/healthz`・`/health`・`/health/live`・`/health/ready` と設定画面の静的ファイル（`/admin/`。画面で入力したトークンを API の呼び出しに付ける）以外で `Authorization: Bearer <TTS_TOKEN>` が必須。`TTS_ADMIN_TOKEN` でも通る。
   `/v1/admin/*` は `TTS_ADMIN_TOKEN` を設定したときだけ、その値が必須（未設定なら `TTS_TOKEN` の規則に従う）。
   認証はパスの有無より先に行う（トークンが要る構成では、未定義のパス・未対応のメソッドも未認証なら 401）。
-  設定画面で発行した API トークン（`ttsg_…`、[POST /v1/admin/tokens](#post-v1admintokens)）は、`TTS_TOKEN` が要る通常の API（`/v1/admin/*` 以外）に使える。`/v1/admin/*` には使えない（401）。期限切れ・失効済みも 401。`TTS_TOKEN` が無い構成では発行できない。
+  設定画面で発行した API トークン（`ttsg_…`、[POST /v1/admin/tokens](#post-v1admintokens)）は、`TTS_TOKEN` が要る通常の API（`/v1/admin/*` 以外）に使える。`/v1/admin/*` には使えない（401）。ただし `dictionary:write` の権限（`scopes`）を持つものは、`PUT` / `DELETE /v1/admin/dictionary/{surface}` にも使える。期限切れ・失効済みも 401。`TTS_TOKEN` が無い構成では発行できない。
 - 接続元: `TTS_ALLOW_CIDRS` に入らない接続元は 403（`forbidden`）。
 - Host: `Host` ヘッダが `TTS_HOSTS` の各アドレス:`TTS_PORT`（IPv6 は `[::1]:8710` の形。ポート 80 ならポート無しも可）、`127.0.0.1`・`::1` で待ち受けるときの `localhost:<port>`、`TTS_ALLOWED_HOSTS` のホスト名（ポートは問わない）以外なら全パスで 421（`misdirected_request`）。DNS rebinding 対策。
 - Origin: `GET` / `HEAD` / `OPTIONS` 以外で `Origin` ヘッダがあり、その host（ポート含む）が上の Host の許可に入らなければ 403（`forbidden_origin`）。`Origin: null` も 403。`Origin` が無い要求（curl など）は通す。
@@ -389,9 +389,43 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 ### PUT /v1/admin/dictionary/{surface} / DELETE /v1/admin/dictionary/{surface}
 
 ユーザー辞書の語を追加・更新（本文 `{ "reading": "フー" }`）・削除。`surface` は URL エンコード。
+認証: 管理のトークンのほか、`dictionary:write` の権限を持つ発行トークン（[POST /v1/admin/tokens](#post-v1admintokens) の `scopes`）でも通る（`TTS_TOKEN` があるときだけ）。権限の無い発行トークンは 401。
 `surface`・`reading` はそれぞれ 100 字まで（超えたら 400、`field` は `surface` / `reading`）。
 組み込み辞書の語を `PUT` すると、ユーザー辞書の値で上書きされる（組み込みの TSV は変えない）。
-`DELETE` で消せるのはユーザー辞書の語だけ（組み込みは 404）。返り値は `GET /v1/dictionary` と同じ形。
+`DELETE` で消せるのはユーザー辞書の語だけ（組み込みは 404）。返り値は `GET /v1/dictionary` と同じ形に `previous`（直前のユーザー辞書の読み。無ければ `null`。組み込み辞書の読みは入れない）を足したもの。
+ユーザー辞書は 2,000 語まで。超える新しい語の `PUT` は 400（`field` なし、`too many dictionary entries (up to 2000)`）。既存の語の更新は通る。
+
+`PUT` の本文には `note`・`context`（任意の文字列。変更の理由・その語が出てきた文など）を入れられ、変更履歴に残る。それぞれ前後の空白を落として 200 字（コードポイント数）まで。空白だけなら省略と同じ。超えたら 400（`note must be 1 to 200 characters`）、制御文字（改行・タブを含む）は 400（`note must not contain control characters`）。`field` は `note` / `context`。ログには出さない。`DELETE` は本文を取らない。
+
+```json
+{ "reading": "クバネティス", "note": "記事で未知語として検出", "context": "Kubernetes のクラスタを" }
+```
+
+成功した `PUT` / `DELETE` は 1 回ごとに変更履歴に 1 件足す（同じ読みの再 `PUT` でも足す。404・400 では足さない）。
+
+### GET /v1/admin/dictionary/history
+
+辞書の変更履歴。新しい順。認証は `PUT` / `DELETE /v1/admin/dictionary/{surface}` と同じ（管理のトークンか、`dictionary:write` を持つ発行トークン）。
+
+- `limit`: 1〜200（既定 50）。範囲外・整数でなければ 400（`field: "limit"`）。
+- `kind`: `reading` / `accent`（省略は全部）。ほかは 400（`field: "kind"`）。今は `reading` だけが記録される。
+
+```json
+{
+  "entries": [
+    {
+      "id": "9c2e41a07b3d", "at": "2026-12-01T03:00:00Z", "kind": "reading", "action": "set",
+      "surface": "Kubernetes", "reading": "クバネティス", "previous": null,
+      "actor": { "type": "token", "id": "3f9a1c2e", "label": "Pixel" }, "via": "http",
+      "note": "記事で未知語として検出", "context": "Kubernetes のクラスタを"
+    }
+  ]
+}
+```
+
+- `action`: `set`（追加・更新）/ `delete`。`reading`: `set` の新しい読み（`delete` は `null`）。`previous`: 直前のユーザー辞書の読み（無ければ `null`）。
+- `actor`: 発行トークンで変えたら `{ "type": "token", "id", "label" }`、それ以外（環境変数のトークン・認証なしの構成）は `{ "type": "admin" }`。`via`: `http`。
+- `note`・`context` は付けたときだけ。履歴は新しい 1,000 件まで残る。
 
 ### GET /v1/admin/tokens
 
@@ -401,7 +435,7 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 {
   "enabled": true,
   "tokens": [
-    { "id": "3f9a1c2e", "label": "Pixel", "createdAt": "2026-11-25T03:00:00Z", "expiresAt": "2026-11-26T03:00:00Z", "lastUsedAt": "2026-11-25T04:10:00Z", "expired": false }
+    { "id": "3f9a1c2e", "label": "Pixel", "createdAt": "2026-11-25T03:00:00Z", "expiresAt": "2026-11-26T03:00:00Z", "lastUsedAt": "2026-11-25T04:10:00Z", "expired": false, "scopes": [] }
   ]
 }
 ```
@@ -409,30 +443,32 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 - `enabled`: `TTS_TOKEN` が設定されていれば `true`（`false` なら発行できない）。
 - `expired`: 期限を過ぎたら `true`。期限切れは期限から 7 日後に一覧から消える（`DELETE` でも消せる）。
 - `lastUsedAt`: 最後に認証を通った時刻（未使用なら `null`）。一覧には即時に出るが、ファイルへの保存は最大 60 秒遅れる（その間にプロセスが落ちると失われる）。
+- `scopes`: 権限（`dictionary:write` だけ。無ければ `[]`）。
 
 ### POST /v1/admin/tokens
 
 期限つきの API トークンを発行する。`201` で、`GET` の 1 件と同じ項目に `token`（値）を足して返す。**値を返すのはこの応答の 1 回だけ**（サーバーはハッシュだけを保存する）。
 
 ```json
-{ "label": "Pixel", "expiresInSec": 86400 }
+{ "label": "Pixel", "expiresInSec": 86400, "scopes": ["dictionary:write"] }
 ```
 
 ```json
-{ "id": "3f9a1c2e", "label": "Pixel", "createdAt": "2026-11-25T03:00:00Z", "expiresAt": "2026-11-26T03:00:00Z", "lastUsedAt": null, "expired": false, "token": "ttsg_3f9a1c2e_<48 桁の hex>" }
+{ "id": "3f9a1c2e", "label": "Pixel", "createdAt": "2026-11-25T03:00:00Z", "expiresAt": "2026-11-26T03:00:00Z", "lastUsedAt": null, "expired": false, "scopes": ["dictionary:write"], "token": "ttsg_3f9a1c2e_<48 桁の hex>" }
 ```
 
 - 形式: `ttsg_` + id（hex 8 桁）+ `_` + hex 48 桁（全 62 字）。
 - `label`: 必須。前後の空白を落として 1〜40 字（コードポイント数）。制御文字は不可。同じラベルも可。
 - `expiresInSec`: 必須。`3600`（1 時間）/ `86400`（24 時間）/ `604800`（7 日）/ `2592000`（30 日）/ `7776000`（90 日）/ `31536000`（1 年）のどれか、または `null`（無期限）。無期限のトークンは `expiresAt` が `null` で、失効するまで使える。
+- `scopes`: 任意（省略は `[]`）。入れられるのは `dictionary:write`（読み辞書の追加・削除）だけ。配列でない（`scopes must be an array`）・ほかの値を含む（`scopes must contain only dictionary:write`）・重複（`scopes must not contain duplicates`）は 400（`field` は `scopes`）。
 - 期限内のトークンは 20 件まで（超える発行は 400、`field` なし）。
 - `TTS_TOKEN` が無い構成（通常の API に認証が無い）では 409 `conflict`（本文の検査より先）。
-- 使えるのは通常の API（`GET /v1/engines`・`POST /v1/synthesize`・`POST /v1/normalize`・`GET /v1/dictionary`）だけ。`/v1/admin/*` は 401。
+- 使えるのは通常の API（`GET /v1/engines`・`POST /v1/synthesize`・`POST /v1/normalize`・`GET /v1/dictionary`）。`/v1/admin/*` は 401（`dictionary:write` があれば `PUT` / `DELETE /v1/admin/dictionary/{surface}` だけ通る）。
 
 | 状態 | 条件 |
 |---|---|
 | 201 | 発行した |
-| 400 `invalid_request` | 未知のフィールド・`label` / `expiresInSec` の欠落や不正（`field` 付き）、期限内が 20 件（`field` なし） |
+| 400 `invalid_request` | 未知のフィールド・`label` / `expiresInSec` の欠落や不正・`scopes` の不正（`field` 付き）、期限内が 20 件（`field` なし） |
 | 401 | 管理のトークンが無い・違う（発行したトークンでも 401） |
 | 409 `conflict` | `TTS_TOKEN` が無く発行できない |
 | 415 | 本文が JSON でない |
