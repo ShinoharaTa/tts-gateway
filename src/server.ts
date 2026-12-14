@@ -4,7 +4,8 @@
  * - 許可リスト外の接続元は全パスで 403。Host が TTS_HOSTS:TTS_PORT・localhost:TTS_PORT・TTS_ALLOWED_HOSTS 以外なら 421、
  *   GET / HEAD / OPTIONS 以外で Origin の host が同じ許可に入らなければ 403（DNS rebinding・CSRF 対策）
  * - 認証は TTS_TOKEN があれば /healthz・/health*・設定画面の静的ファイル以外で必須（TTS_ADMIN_TOKEN でも通る）、
- *   /v1/admin/* は TTS_ADMIN_TOKEN があればその値（無ければ TTS_TOKEN の規則）。発行トークン（api-tokens.json）は通常の API だけ
+ *   /v1/admin/* は TTS_ADMIN_TOKEN があればその値（無ければ TTS_TOKEN の規則）。発行トークン（api-tokens.json）は通常の API と、
+ *   その権限（scope）を持つときだけ scope の付いた管理ルート（読み辞書の追加・削除）
  * - 本文は application/json だけ（ほかは 415）。CORS ヘッダは返さない
  * - 全応答に X-Request-Id を付け、応答が終わったらアクセスログを 1 行出す（ヘッダ・本文・クエリは出さない）
  */
@@ -28,7 +29,7 @@ import { SynthQueue } from './queue.ts';
 import { SettingsStore, validateSettingsPatch } from './settings.ts';
 import { Synthesizer } from './synthesize.ts';
 import { Dictionary } from './text/readings.ts';
-import { EXPIRES_IN_SEC, FLUSH_INTERVAL_MS, MAX_LABEL_CHARS, TokenStore, type TokenView } from './tokens.ts';
+import { EXPIRES_IN_SEC, FLUSH_INTERVAL_MS, MAX_LABEL_CHARS, TOKEN_SCOPES, TokenStore, type TokenScope, type TokenView } from './tokens.ts';
 import { charCount, checkKeys, checkObject, checkReading, checkString, checkSurface } from './validate.ts';
 
 export type App = {
@@ -200,10 +201,11 @@ const tokenMatches = (presented: string | null, token: string): boolean =>
   presented !== null && timingSafeEqual(digest(presented), digest(token));
 
 /**
- * 管理ルートは TTS_ADMIN_TOKEN（無ければ TTS_TOKEN）。ほかは TTS_TOKEN があれば必須で、TTS_ADMIN_TOKEN・有効な発行トークンでも通る。
+ * 管理ルートは TTS_ADMIN_TOKEN（無ければ TTS_TOKEN）。scope の付いた管理ルートは、その scope を持つ有効な発行トークンでも通る
+ * （TTS_TOKEN があるときだけ）。ほかは TTS_TOKEN があれば必須で、TTS_ADMIN_TOKEN・有効な発行トークンでも通る。
  * 発行トークンで通ったときはその id を返す（アクセスログに付ける）
  */
-const requireAuth = (req: IncomingMessage, app: App, admin: boolean): string | undefined => {
+const requireAuth = (req: IncomingMessage, app: App, admin: boolean, scope?: TokenScope): string | undefined => {
   const { config } = app;
   const presented = bearerOf(req);
   let ok: boolean;
@@ -211,6 +213,10 @@ const requireAuth = (req: IncomingMessage, app: App, admin: boolean): string | u
     const token = config.adminToken || config.token;
     if (!token) return undefined;
     ok = tokenMatches(presented, token);
+    if (!ok && scope && config.token && presented !== null) {
+      const t = app.tokens.verify(presented);
+      if (t !== null && t.scopes.includes(scope)) return t.id;
+    }
   } else {
     if (!config.token) return undefined;
     const user = tokenMatches(presented, config.token);
@@ -218,8 +224,8 @@ const requireAuth = (req: IncomingMessage, app: App, admin: boolean): string | u
     ok = user || adminOk;
     if (!ok && presented !== null) {
       // 環境変数のトークンの後に発行トークンを見る
-      const id = app.tokens.verify(presented);
-      if (id !== null) return id;
+      const t = app.tokens.verify(presented);
+      if (t !== null) return t.id;
     }
   }
   if (!ok) throw new ApiError(401, 'unauthorized', 'missing or invalid bearer token');
@@ -408,7 +414,7 @@ const deleteModel = async (app: App, engineId: string, id: string): Promise<void
 
 const issueToken = async (app: App, raw: unknown, f: ReqFields): Promise<{ view: TokenView; token: string }> => {
   const body = checkObject(raw, '');
-  checkKeys(body, ['label', 'expiresInSec']);
+  checkKeys(body, ['label', 'expiresInSec', 'scopes']);
   if (body.label === undefined) throw invalid('label is required', 'label');
   const label = checkString(body.label, 'label').trim();
   if (!label || charCount(label) > MAX_LABEL_CHARS) throw invalid(`label must be 1 to ${MAX_LABEL_CHARS} characters`, 'label');
@@ -418,8 +424,13 @@ const issueToken = async (app: App, raw: unknown, f: ReqFields): Promise<{ view:
   const expiresInSec = body.expiresInSec as number | null;
   if (expiresInSec !== null && !(EXPIRES_IN_SEC as readonly unknown[]).includes(expiresInSec))
     throw invalid(`expiresInSec must be one of ${EXPIRES_IN_SEC.join(', ')} or null`, 'expiresInSec');
-  const r = await app.tokens.issue(label, expiresInSec);
-  log.info('api token issued', { ...f, tokenId: r.view.id, label, expiresAt: r.view.expiresAt });
+  const scopes = body.scopes === undefined ? [] : body.scopes;
+  if (!Array.isArray(scopes)) throw invalid('scopes must be an array', 'scopes');
+  if (!scopes.every(x => (TOKEN_SCOPES as readonly unknown[]).includes(x)))
+    throw invalid(`scopes must contain only ${TOKEN_SCOPES.join(', ')}`, 'scopes');
+  if (new Set(scopes).size !== scopes.length) throw invalid('scopes must not contain duplicates', 'scopes');
+  const r = await app.tokens.issue(label, expiresInSec, scopes as string[]);
+  log.info('api token issued', { ...f, tokenId: r.view.id, label, expiresAt: r.view.expiresAt, scopes: r.view.scopes });
   return r;
 };
 
@@ -447,6 +458,8 @@ type ReqFields = { requestId: string; method: string; path: string; tokenId?: st
 
 type Route = {
   method: string; re: RegExp; admin: boolean; auth: boolean;
+  /** 管理ルートのうち、この権限を持つ発行トークンでも通すもの */
+  scope?: TokenScope;
   run: (app: App, req: IncomingMessage, res: ServerResponse, m: string[], f: ReqFields) => Promise<void>;
 };
 
@@ -604,7 +617,7 @@ const routes: Route[] = [
     },
   },
   {
-    method: 'PUT', re: /^\/v1\/admin\/dictionary\/([^/]+)$/, admin: true, auth: true,
+    method: 'PUT', re: /^\/v1\/admin\/dictionary\/([^/]+)$/, admin: true, auth: true, scope: 'dictionary:write',
     run: async (app, req, res, m) => {
       const surface = decodeSegment(m[1]!);
       await putReading(app, surface, await readJson(req));
@@ -612,7 +625,7 @@ const routes: Route[] = [
     },
   },
   {
-    method: 'DELETE', re: /^\/v1\/admin\/dictionary\/([^/]+)$/, admin: true, auth: true,
+    method: 'DELETE', re: /^\/v1\/admin\/dictionary\/([^/]+)$/, admin: true, auth: true, scope: 'dictionary:write',
     run: async (app, req, res, m) => {
       await noBody(req);
       const surface = decodeSegment(m[1]!);
@@ -721,7 +734,7 @@ export const createHandler = (app: App): RequestListener => {
       const r = matched.find(x => x.method === method);
       if (r) {
         if (r.auth) {
-          const tokenId = requireAuth(req, app, r.admin);
+          const tokenId = requireAuth(req, app, r.admin, r.scope);
           if (tokenId) f.tokenId = tokenId;
         }
         await r.run(app, req, res, r.re.exec(path)!, f);

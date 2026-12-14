@@ -48,7 +48,7 @@ test('issue: 値の形、ファイルに値が無く hash は sha256、version 1
     assert.equal(token.length, 62);
     assert.equal(token.slice(5, 13), view.id);
     assert.deepEqual(view, {
-      id: view.id, label: 'pixel', createdAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-01T01:00:00Z', lastUsedAt: null, expired: false,
+      id: view.id, label: 'pixel', createdAt: '2026-01-01T00:00:00Z', expiresAt: '2026-01-01T01:00:00Z', lastUsedAt: null, expired: false, scopes: [],
     });
     const text = await readFile(join(s.dir, 'api-tokens.json'), 'utf8');
     assert.ok(!text.includes(token));
@@ -77,7 +77,7 @@ test('verify: 正しい値は id、違う値・無い id・形の違う値は nu
   const s = await setup();
   try {
     const { view, token } = await s.store.issue('a', 3600);
-    assert.equal(s.store.verify(token), view.id);
+    assert.equal(s.store.verify(token)?.id, view.id);
     const last = token.at(-1) === '0' ? '1' : '0';
     assert.equal(s.store.verify(token.slice(0, -1) + last), null);
     const otherId = view.id === '00000000' ? '11111111' : '00000000';
@@ -95,7 +95,7 @@ test('期限: 1 ミリ秒前は通り、ちょうどで null。list の expired 
   try {
     const { view, token } = await s.store.issue('a', 3600);
     s.clock.t = T0 + HOUR - 1;
-    assert.equal(s.store.verify(token), view.id);
+    assert.equal(s.store.verify(token)?.id, view.id);
     assert.equal(s.store.list()[0]!.expired, false);
     s.clock.t = T0 + HOUR;
     assert.equal(s.store.verify(token), null);
@@ -152,7 +152,7 @@ test('永続化: load し直しても verify が通り、list が同じ', async 
     s.store.verify(a.token);
     await s.store.flush();
     const again = await TokenStore.load(s.dir, s.now);
-    assert.equal(again.verify(a.token), a.view.id);
+    assert.equal(again.verify(a.token)?.id, a.view.id);
     assert.deepEqual(again.list().map(v => v.label), ['b', 'a']);
     // load し直した側でも verify したので lastUsedAt だけは違う
     const strip = (store: TokenStore) => store.list().map(({ lastUsedAt: _l, ...v }) => v);
@@ -275,13 +275,72 @@ test('無期限（null）: expiresAt は null で、何年たっても通り、�
     assert.equal(view.expired, false);
     await s.store.issue('year', 31536000);
     s.clock.t = T0 + 10 * 365 * 24 * HOUR;
-    assert.equal(s.store.verify(token), view.id);
+    assert.equal(s.store.verify(token)?.id, view.id);
     await s.store.tick();
     assert.deepEqual(s.store.list().map(t => [t.label, t.expiresAt, t.expired]), [['forever', null, false]]);
     const again = await TokenStore.load(s.dir, s.now);
-    assert.equal(again.verify(token), view.id);
+    assert.equal(again.verify(token)?.id, view.id);
     assert.ok(await s.store.revoke(view.id));
     assert.equal(s.store.verify(token), null);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test('scopes: scopes の無い既存形式のファイルは [] で読み、verify も [] を返す', async () => {
+  const { dir, cleanup } = await tempDir();
+  capture();
+  try {
+    const token = `ttsg_aaaaaaaa_${'0'.repeat(48)}`;
+    const old = { id: 'aaaaaaaa', label: 'old', hash: createHash('sha256').update(token).digest('hex'), createdAt: '2026-01-01T00:00:00Z', expiresAt: null, lastUsedAt: null };
+    await writeFile(join(dir, 'api-tokens.json'), JSON.stringify({ version: 1, tokens: [old] }));
+    const store = await TokenStore.load(dir, () => T0);
+    assert.deepEqual(store.list().map(v => [v.label, v.scopes]), [['old', []]]);
+    assert.deepEqual(store.verify(token), { id: 'aaaaaaaa', scopes: [] });
+    assert.ok(!existsSync(join(dir, 'api-tokens.json.broken')));
+  } finally {
+    await cleanup();
+  }
+});
+
+test('scopes: 不正な scopes（配列でない・文字列以外・未知の値・重複）は .broken に退避', async () => {
+  const base = { id: 'aaaaaaaa', label: 'a', hash: 'a'.repeat(64), createdAt: '2026-01-01T00:00:00Z', expiresAt: null, lastUsedAt: null };
+  const cases: [string, unknown][] = [
+    ['not array', 'dictionary:write'],
+    ['null', null],
+    ['non-string', [1]],
+    ['unknown', ['admin']],
+    ['dup', ['dictionary:write', 'dictionary:write']],
+  ];
+  for (const [name, scopes] of cases) {
+    capture();
+    const { dir, cleanup } = await tempDir();
+    try {
+      const path = join(dir, 'api-tokens.json');
+      const body = JSON.stringify({ version: 1, tokens: [{ ...base, scopes }] });
+      await writeFile(path, body);
+      const store = await TokenStore.load(dir, () => T0);
+      assert.deepEqual(store.list(), [], name);
+      assert.equal(await readFile(`${path}.broken`, 'utf8'), body, name);
+    } finally {
+      await cleanup();
+    }
+  }
+});
+
+test('scopes: 発行 → 一覧 → 読み直しで保たれ、verify が scopes を返す。既定は []', async () => {
+  const s = await setup();
+  try {
+    const w = await s.store.issue('w', 3600, ['dictionary:write']);
+    const n = await s.store.issue('n', 3600);
+    assert.deepEqual(w.view.scopes, ['dictionary:write']);
+    assert.deepEqual(n.view.scopes, []);
+    assert.deepEqual(s.store.list().map(v => [v.label, v.scopes]), [['n', []], ['w', ['dictionary:write']]]);
+    assert.deepEqual((await s.file()).tokens.map(t => (t as unknown as { scopes: string[] }).scopes), [['dictionary:write'], []]);
+    const again = await TokenStore.load(s.dir, s.now);
+    assert.deepEqual(again.list().map(v => [v.label, v.scopes]), [['n', []], ['w', ['dictionary:write']]]);
+    assert.deepEqual(again.verify(w.token), { id: w.view.id, scopes: ['dictionary:write'] });
+    assert.deepEqual(again.verify(n.token), { id: n.view.id, scopes: [] });
   } finally {
     await s.cleanup();
   }

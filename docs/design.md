@@ -108,7 +108,7 @@ interface Engine {
   （`requestId`・`method`・`path`（クエリを除く）・`status`（応答前に切れたら 0 と `aborted`）・`durationMs`・`remote`・`bytes`）。
   ヘッダ・本文・クエリはログに出さない（トークンを残さない）。ヘルスチェックのパスは `debug`。5xx・未知の例外は `error` で同じ `requestId` を付ける。
   発行した API トークンで認証を通った要求だけ、アクセスログに `tokenId`（公開してよい id）を付ける。
-- API トークンの発行は `api token issued`（`tokenId`・`label`・`expiresAt`）、失効・削除は `api token revoked`（`tokenId`・`label`）、掃除は `api tokens purged`（`count`）を info で出す。トークンの値・ハッシュはどのログにも出さない。
+- API トークンの発行は `api token issued`（`tokenId`・`label`・`expiresAt`・`scopes`）、失効・削除は `api token revoked`（`tokenId`・`label`）、掃除は `api tokens purged`（`count`）を info で出す。トークンの値・ハッシュはどのログにも出さない。
 - `/healthz`・`/health`・`/health/live` は常に 200。`/health/ready` は終了処理中（`App.shuttingDown`）かデータディレクトリに読み書きできなければ 503。
 - `serve` は設定を読んだ直後（`createApp` より前）に SIGINT / SIGTERM を登録する（コンテナの PID 1 では登録前の SIGTERM が無視される）。
   止めるときは `shuttingDown` を立て、待ち受けを閉じ、`app.close()`、終了コード 0。10 秒で終わらなければ終了コード 1。
@@ -121,14 +121,15 @@ interface Engine {
   ダウンロード中は 1 秒ごとに `GET /v1/admin/models` を見る。
 - 試聴: テキスト・声・速さ・高さ・感情・形式 → `/v1/synthesize` → `<audio>` で再生、ダウンロードリンク。`/v1/normalize` の結果（読み・未知語）も出す。未知語は 1 タップで辞書の追加欄に入る。
 - `TTS_ADMIN_TOKEN` / `TTS_TOKEN` があるときは画面でトークンを入力し、`localStorage` に保存して `Authorization` に付ける。
-- API トークン: ラベルと期限（1 時間 / 24 時間 / 7 日 / 30 日 / 90 日 / 1 年 / 無期限）を選んで発行し、値を 1 回だけ表示する（DOM にだけ置き、localStorage などに入れない）。一覧から失効・削除。
-  発行したトークンは管理 API に使えないので、このブラウザのトークンとして使うボタンは付けない。
+- API トークン: ラベルと期限（1 時間 / 24 時間 / 7 日 / 30 日 / 90 日 / 1 年 / 無期限）、「辞書の書き込みを許可」（既定オフ）を選んで発行し、値を 1 回だけ表示する（DOM にだけ置き、localStorage などに入れない）。一覧から失効・削除。`dictionary:write` を持つものに「辞書の書き込み」のバッジ。
+  発行したトークンは管理 API（辞書の書き込みを除く）に使えないので、このブラウザのトークンとして使うボタンは付けない。
 - 外部 CDN を使わない（全部 public/ に置く）。
 
 ## API トークン（tokens.ts）
 
-- 形式は `ttsg_<id 8 桁>_<secret 48 桁>`（hex。secret は 192 bit）。保存するのは `sha256(値全体)`・id・ラベル・時刻だけ。照合は id で引いて `timingSafeEqual`。
-- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API だけ（`/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401）。`TTS_TOKEN` が無い構成では発行しない（409）。
+- 形式は `ttsg_<id 8 桁>_<secret 48 桁>`（hex。secret は 192 bit）。保存するのは `sha256(値全体)`・id・ラベル・時刻・権限（`scopes`）だけ。照合は id で引いて `timingSafeEqual`。
+- 認証の順は環境変数のトークン → 発行トークン。発行トークンが通るのは通常の API と、ルート定義に `scope` があり、その権限を持つときの管理ルート（今は `PUT` / `DELETE /v1/admin/dictionary/{surface}` の `dictionary:write` だけ）。ほかの `/v1/admin/*` と、`/v1/admin/` で始まる未定義のパスは 401。
+- 権限は `scopes`（`TOKEN_SCOPES` の順に保存）。`scopes` の無いレコード（権限を足す前の版のファイル）は `[]` として読む。ファイルの `version` は 1 のまま。`TTS_TOKEN` が無い構成では発行しない（409）。
 - 最終使用時刻はメモリで更新し、60 秒ごとのタイマー（`unref`）と `app.close()` でまとめて書く。書けなければ次回に再試行し、warn は失敗が続く間 1 回だけ。
 - 期限切れは期限から 7 日後に消す（読み込み時はメモリだけ、発行時と 60 秒ごとのタイマーではファイルにも）。
 - `api-tokens.json` が読めない・形が違うときは起動を止めず空で始め（発行済みは全部 401）、元のファイルを `api-tokens.json.broken` に退避して error を 1 行出す。

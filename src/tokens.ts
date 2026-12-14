@@ -1,5 +1,6 @@
 /**
- * 設定画面で発行する期限つきの API トークン（データディレクトリの api-tokens.json、権限 0600）。通常の API だけに使える。
+ * 設定画面で発行する期限つきの API トークン（データディレクトリの api-tokens.json、権限 0600）。通常の API に使える。
+ * scopes に dictionary:write があれば、読み辞書の追加・削除（管理 API の一部）にも使える。
  *
  * - トークンの値は保存しない（sha256 のハッシュ・id・ラベル・時刻だけ）。値を返すのは発行の応答の 1 回だけ
  * - 最終使用時刻はメモリで更新し、60 秒ごとの tick() と終了時の flush() でまとめて書く
@@ -25,9 +26,12 @@ export const MAX_LABEL_CHARS = 40;
 export const EXPIRED_KEEP_MS = 7 * 86_400_000;
 /** 掃除と最終使用時刻の書き込みの間隔 */
 export const FLUSH_INTERVAL_MS = 60_000;
+/** 発行トークンに付けられる権限（保存はこの順） */
+export const TOKEN_SCOPES = ['dictionary:write'] as const;
+export type TokenScope = (typeof TOKEN_SCOPES)[number];
 
-export type TokenRecord = { id: string; label: string; hash: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null };
-export type TokenView = { id: string; label: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; expired: boolean };
+export type TokenRecord = { id: string; label: string; hash: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; scopes: string[] };
+export type TokenView = { id: string; label: string; createdAt: string; expiresAt: string | null; lastUsedAt: string | null; expired: boolean; scopes: string[] };
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 
@@ -37,6 +41,13 @@ const sha256 = (s: string): Buffer => createHash('sha256').update(s).digest();
 const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 const isDate = (v: unknown): v is string => typeof v === 'string' && !Number.isNaN(Date.parse(v));
+
+/** 文字列の配列で、TOKEN_SCOPES の値だけを重複なく含む */
+const isScopes = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every(x => (TOKEN_SCOPES as readonly unknown[]).includes(x)) && new Set(v).size === v.length;
+
+/** TOKEN_SCOPES の順に並べる */
+const sortScopes = (scopes: string[]): string[] => TOKEN_SCOPES.filter(s => scopes.includes(s));
 
 /** ファイルの中身を検査する。形が合わなければ Error */
 const parseFile = (text: string): TokenRecord[] => {
@@ -52,12 +63,15 @@ const parseFile = (text: string): TokenRecord[] => {
       typeof r.label === 'string' &&
       typeof r.hash === 'string' && HASH_RE.test(r.hash) &&
       isDate(r.createdAt) && (r.expiresAt === null || isDate(r.expiresAt)) &&
-      (r.lastUsedAt === null || isDate(r.lastUsedAt));
+      (r.lastUsedAt === null || isDate(r.lastUsedAt)) &&
+      // scopes の無い（権限を足す前の）レコードは権限なし
+      (r.scopes === undefined || isScopes(r.scopes));
     if (!ok) throw new Error(`tokens[${i}] is malformed`);
     ids.add(r.id as string);
     return {
       id: r.id as string, label: r.label as string, hash: r.hash as string,
       createdAt: r.createdAt as string, expiresAt: r.expiresAt as string | null, lastUsedAt: r.lastUsedAt as string | null,
+      scopes: r.scopes === undefined ? [] : sortScopes(r.scopes as string[]),
     };
   });
 };
@@ -107,7 +121,7 @@ export class TokenStore {
   }
 
   private view(t: TokenRecord): TokenView {
-    return { id: t.id, label: t.label, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, expired: this.isExpired(t) };
+    return { id: t.id, label: t.label, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, expired: this.isExpired(t), scopes: [...t.scopes] };
   }
 
   /** 期限から EXPIRED_KEEP_MS を過ぎたものを消す。消した件数を返す（1 件以上ならログ） */
@@ -128,8 +142,8 @@ export class TokenStore {
       .map(t => this.view(t));
   }
 
-  /** 発行する。値（token）を返すのはここだけ。保存に失敗したら登録せずに reject */
-  async issue(label: string, expiresInSec: number | null): Promise<{ view: TokenView; token: string }> {
+  /** 発行する。値（token）を返すのはここだけ。保存に失敗したら登録せずに reject。scopes は検査済みのものを渡す */
+  async issue(label: string, expiresInSec: number | null, scopes: string[] = []): Promise<{ view: TokenView; token: string }> {
     this.purge();
     if (this.tokens.filter(t => !this.isExpired(t)).length >= MAX_ACTIVE_TOKENS)
       throw invalid(`too many active tokens (up to ${MAX_ACTIVE_TOKENS})`);
@@ -147,6 +161,7 @@ export class TokenStore {
     const rec: TokenRecord = {
       id, label, hash: sha256(token).toString('hex'),
       createdAt: iso(created), expiresAt: expiresInSec === null ? null : iso(created + expiresInSec * 1000), lastUsedAt: null,
+      scopes: sortScopes(scopes),
     };
     this.tokens.push(rec);
     try {
@@ -173,8 +188,8 @@ export class TokenStore {
     return rec;
   }
 
-  /** 提示された値を照合する。通れば id を返し、最終使用時刻を（メモリで）更新する */
-  verify(presented: string): string | null {
+  /** 提示された値を照合する。通れば id と権限を返し、最終使用時刻を（メモリで）更新する */
+  verify(presented: string): { id: string; scopes: string[] } | null {
     const m = TOKEN_RE.exec(presented);
     if (!m) return null;
     // id は公開してよい値なので、引くのは定数時間でなくてよい
@@ -183,7 +198,7 @@ export class TokenStore {
     if (this.isExpired(rec)) return null;
     rec.lastUsedAt = iso(this.now());
     this.dirty = true;
-    return rec.id;
+    return { id: rec.id, scopes: [...rec.scopes] };
   }
 
   /** 掃除して、書いていない変更があれば書く。reject しない（失敗は次回に再試行） */

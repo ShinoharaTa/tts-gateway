@@ -11,7 +11,7 @@
 | `TTS_ALLOW_CIDRS` | `127.0.0.1/32,::1/128` | 接続を許す範囲。外は接続の時点で切断（HTTP 層でも 403）。IPv4-mapped IPv6（`::ffff:a.b.c.d`）は IPv4 として判定。`0.0.0.0/0`・`::/0` は起動時に警告 |
 | `TTS_MAX_CONNECTIONS` | `64` | 待ち受けアドレスごとの同時接続の上限（1〜1024） |
 | `TTS_TOKEN` | （無し） | 設定すると `/healthz`・`/health*` と設定画面の静的ファイル以外で `Authorization: Bearer <値>` が必須（`TTS_ADMIN_TOKEN` の値・設定画面で発行した API トークンでも通る。発行は `TTS_TOKEN` があるときだけ）。`change-me` で始まる値は起動時エラー、16 文字未満は警告 |
-| `TTS_ADMIN_TOKEN` | （無し） | 設定すると `/v1/admin/*` はこの値が必須（無ければ `TTS_TOKEN` の規則）。設定画面で発行した API トークンは管理 API に使えない。値の規則は `TTS_TOKEN` と同じ |
+| `TTS_ADMIN_TOKEN` | （無し） | 設定すると `/v1/admin/*` はこの値が必須（無ければ `TTS_TOKEN` の規則）。設定画面で発行した API トークンは管理 API に使えない（辞書の書き込みを許可したものは、読み辞書の追加・削除だけ使える）。値の規則は `TTS_TOKEN` と同じ |
 | `TTS_ALLOW_NO_TOKEN` | （無し） | `1` にすると、`TTS_HOSTS` にループバック以外があってトークンが無くても起動する（起動時に警告）。それ以外の値や未設定では起動時エラー |
 | `TTS_DATA_DIR` | `$XDG_DATA_HOME/tts-gateway`（`~/.local/share/tts-gateway`） | `settings.json`・`models.json`・`models/<engine>/<id>.ztm`・ユーザー辞書 `readings.tsv`・発行した API トークン `api-tokens.json` |
 | `TTS_CACHE_DIR` | `$XDG_CACHE_HOME/tts-gateway/audio` | 音声キャッシュ |

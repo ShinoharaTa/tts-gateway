@@ -444,6 +444,7 @@ const apiTokenItem = t => {
       h('span', { class: 'name' }, t.label),
       h('span', { class: 'muted small' }, tokenHint(t)),
       t.expired ? h('span', { class: 'badge error' }, '期限切れ') : h('span', { class: 'badge installed' }, '有効'),
+      t.scopes?.includes('dictionary:write') ? h('span', { class: 'badge user' }, '辞書の書き込み') : null,
     ),
     h(
       'div',
@@ -475,7 +476,11 @@ const removeApiToken = async t => {
 
 const issueApiToken = async ev => {
   ev.preventDefault();
-  const body = { label: $('apitokens-label').value.trim(), expiresInSec: $('apitokens-expires').value === '' ? null : Number($('apitokens-expires').value) };
+  const body = {
+    label: $('apitokens-label').value.trim(),
+    expiresInSec: $('apitokens-expires').value === '' ? null : Number($('apitokens-expires').value),
+    scopes: $('apitokens-dict-write').checked ? ['dictionary:write'] : [],
+  };
   $('apitokens-submit').disabled = true;
   try {
     const t = await api('/v1/admin/tokens', { method: 'POST', body });
@@ -483,6 +488,7 @@ const issueApiToken = async ev => {
     $('apitokens-value').value = t.token;
     $('apitokens-new').hidden = false;
     $('apitokens-form').reset();
+    $('apitokens-dict-write').checked = false;
     setMsg('apitokens-msg', '');
     await loadApiTokens();
     $('apitokens-new').scrollIntoView({ block: 'nearest' });
