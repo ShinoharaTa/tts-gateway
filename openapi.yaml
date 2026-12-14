@@ -516,6 +516,50 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '421':
           $ref: '#/components/responses/MisdirectedRequest'
+  /v1/admin/dictionary/history:
+    get:
+      operationId: listDictionaryHistory
+      tags: [admin]
+      summary: 辞書の変更履歴（新しい順）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークンでも通る（TTS_TOKEN が設定されているときだけ）。
+        履歴は新しい 1,000 件まで残る。
+      parameters:
+        - name: limit
+          in: query
+          description: 件数（範囲外・整数でなければ 400、field は limit）
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: kind
+          in: query
+          description: 種類で絞る（ほかの値は 400、field は kind）
+          schema:
+            type: string
+            enum: [reading, accent]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DictionaryHistoryEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '421':
+          $ref: '#/components/responses/MisdirectedRequest'
   /v1/admin/dictionary/{surface}:
     parameters:
       - name: surface
@@ -532,6 +576,8 @@ paths:
       summary: ユーザー辞書の語を追加・更新する（組み込みの語ならユーザー辞書の値で上書き）
       description: |
         管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
+        ユーザー辞書は 2,000 語まで。超える新しい語は 400（field なし、too many dictionary entries (up to 2000)）。既存の語の更新は通る。
+        成功すると変更履歴に 1 件足す（同じ読みの再 PUT でも足す）。
       requestBody:
         required: true
         content:
@@ -540,11 +586,11 @@ paths:
               $ref: '#/components/schemas/ReadingPut'
       responses:
         '200':
-          description: 更新後の辞書
+          description: 更新後の辞書と、直前のユーザー辞書の読み（previous）
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DictionaryResponse'
+                $ref: '#/components/schemas/DictionaryChangeResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -561,13 +607,14 @@ paths:
       summary: ユーザー辞書の語を消す（組み込みの語は 404）
       description: |
         管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
+        成功すると変更履歴に 1 件足す（404 では足さない）。本文は取らない。
       responses:
         '200':
-          description: 更新後の辞書
+          description: 更新後の辞書と、消した読み（previous）
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DictionaryResponse'
+                $ref: '#/components/schemas/DictionaryChangeResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1285,6 +1332,83 @@ components:
           type: string
           maxLength: 100
           pattern: '^[\p{Script=Katakana}ー・ ]+$'
+        note:
+          type: string
+          maxLength: 200
+          description: 変更のメモ（履歴に残す）。前後の空白を落として 200 字（コードポイント数）まで、制御文字（改行・タブを含む）は 400、空白だけなら省略と同じ
+        context:
+          type: string
+          maxLength: 200
+          description: その語が出てきた文など（履歴に残す）。検査は note と同じ
+    DictionaryChangeResponse:
+      type: object
+      additionalProperties: false
+      required: [version, entries, previous]
+      properties:
+        version:
+          type: string
+          description: 置き換えに使う読みの sha256
+          pattern: '^[0-9a-f]{64}$'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DictionaryEntry'
+        previous:
+          type: [string, 'null']
+          description: 直前のユーザー辞書の読み（無ければ null。組み込み辞書の読みは入れない）
+    DictionaryHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, at, kind, action, surface, reading, previous, actor, via]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{12}$'
+        at:
+          type: string
+          format: date-time
+          examples: ['2026-12-01T03:00:00Z']
+        kind:
+          type: string
+          enum: [reading, accent]
+        action:
+          type: string
+          enum: [set, delete]
+        surface:
+          type: string
+        reading:
+          type: [string, 'null']
+          description: set の新しい読み。delete は null
+        previous:
+          type: [string, 'null']
+          description: 直前のユーザー辞書の読み（無ければ null）
+        actor:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [type]
+              properties:
+                type:
+                  const: admin
+            - type: object
+              additionalProperties: false
+              required: [type, id, label]
+              properties:
+                type:
+                  const: token
+                id:
+                  type: string
+                  pattern: '^[0-9a-f]{8}$'
+                label:
+                  type: string
+          description: 発行トークンで変えたら token（id とラベル）、それ以外（環境変数のトークン・認証なし）は admin
+        via:
+          type: string
+          enum: [http, mcp]
+        note:
+          type: string
+        context:
+          type: string
     EngineStatus:
       type: object
       additionalProperties: false

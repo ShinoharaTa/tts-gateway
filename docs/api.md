@@ -311,7 +311,40 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 認証: 管理のトークンのほか、`dictionary:write` の権限を持つ発行トークン（[POST /v1/admin/tokens](#post-v1admintokens) の `scopes`）でも通る（`TTS_TOKEN` があるときだけ）。権限の無い発行トークンは 401。
 `surface`・`reading` はそれぞれ 100 字まで（超えたら 400、`field` は `surface` / `reading`）。
 組み込み辞書の語を `PUT` すると、ユーザー辞書の値で上書きされる（組み込みの TSV は変えない）。
-`DELETE` で消せるのはユーザー辞書の語だけ（組み込みは 404）。返り値は `GET /v1/dictionary` と同じ形。
+`DELETE` で消せるのはユーザー辞書の語だけ（組み込みは 404）。返り値は `GET /v1/dictionary` と同じ形に `previous`（直前のユーザー辞書の読み。無ければ `null`。組み込み辞書の読みは入れない）を足したもの。
+ユーザー辞書は 2,000 語まで。超える新しい語の `PUT` は 400（`field` なし、`too many dictionary entries (up to 2000)`）。既存の語の更新は通る。
+
+`PUT` の本文には `note`・`context`（任意の文字列。変更の理由・その語が出てきた文など）を入れられ、変更履歴に残る。それぞれ前後の空白を落として 200 字（コードポイント数）まで。空白だけなら省略と同じ。超えたら 400（`note must be 1 to 200 characters`）、制御文字（改行・タブを含む）は 400（`note must not contain control characters`）。`field` は `note` / `context`。ログには出さない。`DELETE` は本文を取らない。
+
+```json
+{ "reading": "クバネティス", "note": "記事で未知語として検出", "context": "Kubernetes のクラスタを" }
+```
+
+成功した `PUT` / `DELETE` は 1 回ごとに変更履歴に 1 件足す（同じ読みの再 `PUT` でも足す。404・400 では足さない）。
+
+### GET /v1/admin/dictionary/history
+
+辞書の変更履歴。新しい順。認証は `PUT` / `DELETE /v1/admin/dictionary/{surface}` と同じ（管理のトークンか、`dictionary:write` を持つ発行トークン）。
+
+- `limit`: 1〜200（既定 50）。範囲外・整数でなければ 400（`field: "limit"`）。
+- `kind`: `reading` / `accent`（省略は全部）。ほかは 400（`field: "kind"`）。今は `reading` だけが記録される。
+
+```json
+{
+  "entries": [
+    {
+      "id": "9c2e41a07b3d", "at": "2026-12-01T03:00:00Z", "kind": "reading", "action": "set",
+      "surface": "Kubernetes", "reading": "クバネティス", "previous": null,
+      "actor": { "type": "token", "id": "3f9a1c2e", "label": "Pixel" }, "via": "http",
+      "note": "記事で未知語として検出", "context": "Kubernetes のクラスタを"
+    }
+  ]
+}
+```
+
+- `action`: `set`（追加・更新）/ `delete`。`reading`: `set` の新しい読み（`delete` は `null`）。`previous`: 直前のユーザー辞書の読み（無ければ `null`）。
+- `actor`: 発行トークンで変えたら `{ "type": "token", "id", "label" }`、それ以外（環境変数のトークン・認証なしの構成）は `{ "type": "admin" }`。`via`: `http`。
+- `note`・`context` は付けたときだけ。履歴は新しい 1,000 件まで残る。
 
 ### GET /v1/admin/tokens
 
