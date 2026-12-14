@@ -111,7 +111,7 @@ const checkNumbers = (v: unknown, field: string, min: number, max: number): numb
 const DICT_KEYS = ['surface', 'reading', 'accent', 'phrase', 'strength', 'contour', 'pitch', 'length', 'note'] as const;
 const KANA_RE = /^[\p{Script=Katakana}\p{Script=Hiragana}ー]+$/u;
 
-const checkDictEntry = (v: unknown, field: string): AccentDictEntry => {
+export const checkDictEntry = (v: unknown, field: string): AccentDictEntry => {
   const o = checkObject(v, field);
   checkKeys(o, DICT_KEYS, `${field}.`);
   if (o.surface === undefined) throw invalid(`${field}.surface is required`, `${field}.surface`);

@@ -5,7 +5,7 @@
  *   GET / HEAD / OPTIONS 以外で Origin の host が同じ許可に入らなければ 403（DNS rebinding・CSRF 対策）
  * - 認証は TTS_TOKEN があれば /healthz・/health*・設定画面の静的ファイル以外で必須（TTS_ADMIN_TOKEN でも通る）、
  *   /v1/admin/* は TTS_ADMIN_TOKEN があればその値（無ければ TTS_TOKEN の規則）。発行トークン（api-tokens.json）は通常の API と、
- *   その権限（scope）を持つときだけ scope の付いた管理ルート（読み辞書の追加・削除）
+ *   その権限（scope）を持つときだけ scope の付いた管理ルート（読み辞書・アクセント辞書の追加・削除）
  * - 本文は application/json だけ（ほかは 415）。CORS ヘッダは返さない
  * - 全応答に X-Request-Id を付け、応答が終わったらアクセスログを 1 行出す（ヘッダ・本文・クエリは出さない）
  */
@@ -29,8 +29,9 @@ import { isAllowed, isUnspecified, parseIp } from './net.ts';
 import { SynthQueue } from './queue.ts';
 import { SettingsStore, validateSettingsPatch } from './settings.ts';
 import { Synthesizer } from './synthesize.ts';
+import { AccentStore, checkAccentEntry, type AccentEntry } from './text/accents.ts';
 import { checkNote, DictionaryHistory, HISTORY_KINDS, type HistoryActor, type HistoryKind, type HistoryVia } from './text/history.ts';
-import { Dictionary, normalizeSurface } from './text/readings.ts';
+import { Dictionary, normalizeSurface, surfaceKey } from './text/readings.ts';
 import { EXPIRES_IN_SEC, FLUSH_INTERVAL_MS, MAX_LABEL_CHARS, TOKEN_SCOPES, TokenStore, type TokenScope, type TokenView } from './tokens.ts';
 import { charCount, checkKeys, checkObject, checkReading, checkString, checkSurface } from './validate.ts';
 
@@ -44,6 +45,8 @@ export type App = {
   dictionary: Dictionary;
   /** 辞書の変更履歴 */
   history: DictionaryHistory;
+  /** アクセント辞書（保存と管理だけ。合成にはまだ使わない） */
+  accents: AccentStore;
   catalog: CatalogModel[];
   downloader: ModelDownloader;
   synth: Synthesizer;
@@ -82,6 +85,7 @@ export const createApp = async (config: Config, o: AppOverrides = {}): Promise<A
   const queue = new SynthQueue({ concurrency: config.concurrency, max: config.queueMax, affinityMaxWaitMs: config.affinityMaxWaitMs });
   const dictionary = await Dictionary.load(join(config.packageDir, 'dict', 'readings.tsv'), join(config.dataDir, 'readings.tsv'));
   const history = await DictionaryHistory.load(config.dataDir, o.now);
+  const accents = await AccentStore.load(config.dataDir);
   const catalog = loadCatalog(join(config.packageDir, 'catalog'));
   const downloader = new ModelDownloader({
     registry,
@@ -111,7 +115,7 @@ export const createApp = async (config: Config, o: AppOverrides = {}): Promise<A
   const tokenTimer = setInterval(() => void tokens.tick(), FLUSH_INTERVAL_MS);
   tokenTimer.unref();
   const app: App = {
-    config, engines, registry, settings, cache, queue, dictionary, history, catalog, downloader, synth, tokens, ffmpeg, startedAt: Date.now(),
+    config, engines, registry, settings, cache, queue, dictionary, history, accents, catalog, downloader, synth, tokens, ffmpeg, startedAt: Date.now(),
     shuttingDown: false,
     close: async () => {
       app.shuttingDown = true;
@@ -485,6 +489,47 @@ const putReading = async (app: App, rawSurface: string, raw: unknown, f: ReqFiel
   });
 };
 
+/** アクセント辞書に入れる（全体を置き換える）。直前の 1 件（無ければ null）を返して、履歴に 1 件足す。entry は checkAccentEntry を通したもの */
+export const setAccent = async (app: App, entry: AccentEntry, meta: ChangeMeta): Promise<AccentEntry | null> => {
+  const previous = await app.accents.set(entry);
+  await app.history.append({ kind: 'accent', action: 'set', surface: entry.surface, value: entry, previous, ...meta });
+  return previous;
+};
+
+/** アクセント辞書から消して、履歴に 1 件足す。消した 1 件を返す。無ければ null（履歴に足さない） */
+export const deleteAccent = async (app: App, surface: string, meta: ChangeMeta): Promise<AccentEntry | null> => {
+  const previous = await app.accents.delete(surface);
+  if (previous === null) return null;
+  await app.history.append({ kind: 'accent', action: 'delete', surface: previous.surface, value: null, previous, ...meta });
+  return previous;
+};
+
+/** 読み辞書（組み込み + ユーザー）の読み。キーは surfaceKey */
+const readingMap = (app: App): Map<string, string> => new Map(app.dictionary.toJSON().entries.map(e => [surfaceKey(e.surface), e.reading]));
+
+/** GET /v1/accents の形。各 entry に、同じ語の読み辞書の読み（shadowedByReading、無ければ null）を付ける */
+const accentsJson = (app: App): { version: string; entries: (AccentEntry & { shadowedByReading: string | null })[] } => {
+  const readings = readingMap(app);
+  return {
+    version: app.accents.version(),
+    entries: app.accents.list().map(e => ({ ...e, shadowedByReading: readings.get(surfaceKey(e.surface)) ?? null })),
+  };
+};
+
+const putAccent = async (app: App, rawSurface: string, raw: unknown, f: ReqFields): Promise<{ entry: AccentEntry; previous: AccentEntry | null }> => {
+  const surface = checkSurface(rawSurface, 'surface');
+  const body = checkObject(raw, '');
+  checkKeys(body, ['reading', 'accent', 'zenTts', 'note', 'context']);
+  const { context: rawContext, ...rest } = body;
+  const entry = checkAccentEntry({ ...rest, surface });
+  const context = checkNote(rawContext, 'context');
+  const previous = await setAccent(app, entry, {
+    actor: actorOf(app, f.tokenId), via: 'http',
+    ...(entry.note !== undefined ? { note: entry.note } : {}), ...(context !== undefined ? { context } : {}),
+  });
+  return { entry, previous };
+};
+
 const MAX_HISTORY_LIMIT = 200;
 
 /** GET /v1/admin/dictionary/history のクエリ */
@@ -602,6 +647,13 @@ const routes: Route[] = [
     },
   },
   {
+    method: 'GET', re: /^\/v1\/accents$/, admin: false, auth: true,
+    run: async (app, req, res) => {
+      await noBody(req);
+      sendJson(res, 200, accentsJson(app));
+    },
+  },
+  {
     // MCP（src/mcp.ts）。JSON として読めない本文も JSON-RPC のエラーで返すので、本文はそのまま渡す
     method: 'POST', re: /^\/mcp$/, admin: false, auth: true,
     run: async (app, req, res, _m, f) => {
@@ -700,6 +752,24 @@ const routes: Route[] = [
       const previous = await deleteReading(app, surface, { actor: actorOf(app, f.tokenId), via: 'http' });
       if (previous === null) throw notFound(`${surface} is not in the user dictionary`);
       sendJson(res, 200, { ...app.dictionary.toJSON(), previous });
+    },
+  },
+  {
+    method: 'PUT', re: /^\/v1\/admin\/accents\/([^/]+)$/, admin: true, auth: true, scope: 'dictionary:write',
+    run: async (app, req, res, m, f) => {
+      const surface = decodeSegment(m[1]!);
+      const { entry, previous } = await putAccent(app, surface, await readJson(req), f);
+      sendJson(res, 200, { entry, previous, shadowedByReading: readingMap(app).get(surfaceKey(entry.surface)) ?? null });
+    },
+  },
+  {
+    method: 'DELETE', re: /^\/v1\/admin\/accents\/([^/]+)$/, admin: true, auth: true, scope: 'dictionary:write',
+    run: async (app, req, res, m, f) => {
+      await noBody(req);
+      const surface = decodeSegment(m[1]!);
+      const previous = await deleteAccent(app, surface, { actor: actorOf(app, f.tokenId), via: 'http' });
+      if (previous === null) throw notFound(`${surface} is not in the accent dictionary`);
+      sendJson(res, 200, { ...accentsJson(app), previous });
     },
   },
   {

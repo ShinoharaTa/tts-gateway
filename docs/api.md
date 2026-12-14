@@ -7,7 +7,7 @@
 - 認証: 環境変数 `TTS_TOKEN` を設定したときだけ、`/healthz`・`/health`・`/health/live`・`/health/ready` と設定画面の静的ファイル（`/admin/`。画面で入力したトークンを API の呼び出しに付ける）以外で `Authorization: Bearer <TTS_TOKEN>` が必須。`TTS_ADMIN_TOKEN` でも通る。
   `/v1/admin/*` は `TTS_ADMIN_TOKEN` を設定したときだけ、その値が必須（未設定なら `TTS_TOKEN` の規則に従う）。
   認証はパスの有無より先に行う（トークンが要る構成では、未定義のパス・未対応のメソッドも未認証なら 401）。
-  設定画面で発行した API トークン（`ttsg_…`、[POST /v1/admin/tokens](#post-v1admintokens)）は、`TTS_TOKEN` が要る通常の API（`/v1/admin/*` 以外）に使える。`/v1/admin/*` には使えない（401）。ただし `dictionary:write` の権限（`scopes`）を持つものは、`PUT` / `DELETE /v1/admin/dictionary/{surface}` にも使える。期限切れ・失効済みも 401。`TTS_TOKEN` が無い構成では発行できない。
+  設定画面で発行した API トークン（`ttsg_…`、[POST /v1/admin/tokens](#post-v1admintokens)）は、`TTS_TOKEN` が要る通常の API（`/v1/admin/*` 以外）に使える。`/v1/admin/*` には使えない（401）。ただし `dictionary:write` の権限（`scopes`）を持つものは、`PUT` / `DELETE /v1/admin/dictionary/{surface}`・`/v1/admin/accents/{surface}` と `GET /v1/admin/dictionary/history` にも使える。期限切れ・失効済みも 401。`TTS_TOKEN` が無い構成では発行できない。
 - 接続元: `TTS_ALLOW_CIDRS` に入らない接続元は 403（`forbidden`）。
 - Host: `Host` ヘッダが `TTS_HOSTS` の各アドレス:`TTS_PORT`（IPv6 は `[::1]:8710` の形。ポート 80 ならポート無しも可）、`127.0.0.1`・`::1` で待ち受けるときの `localhost:<port>`、`TTS_ALLOWED_HOSTS` のホスト名（ポートは問わない）以外なら全パスで 421（`misdirected_request`）。DNS rebinding 対策。
 - Origin: `GET` / `HEAD` / `OPTIONS` 以外で `Origin` ヘッダがあり、その host（ポート含む）が上の Host の許可に入らなければ 403（`forbidden_origin`）。`Origin: null` も 403。`Origin` が無い要求（curl など）は通す。
@@ -220,6 +220,22 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 
 `source`: `builtin`（`dict/readings.tsv`、リポジトリ）/ `user`（データディレクトリの `readings.tsv`）。同じ語なら `user` が優先。
 
+## GET /v1/accents
+
+アクセント辞書（[アクセント辞書](#アクセント辞書)）。認証は通常の API と同じ。
+
+```json
+{
+  "version": "<sha256>",
+  "entries": [
+    { "surface": "明日", "reading": "アシタ", "accent": 3, "note": "「あす」と読ませない", "shadowedByReading": null },
+    { "surface": "雨", "reading": "アメ", "zenTts": { "contour": [1, -1] }, "shadowedByReading": null }
+  ]
+}
+```
+
+`version`: 中身（全件）の sha256。`entries` の並びは読み辞書と同じ（NFKC + 小文字にした語の順）。`shadowedByReading` は下の PUT と同じ。
+
 ---
 
 ## MCP（POST /mcp）
@@ -425,12 +441,40 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 
 成功した `PUT` / `DELETE` は 1 回ごとに変更履歴に 1 件足す（同じ読みの再 `PUT` でも足す。404・400 では足さない）。
 
+### PUT /v1/admin/accents/{surface} / DELETE /v1/admin/accents/{surface}
+
+アクセント辞書の語を追加・更新・削除する。`surface` は URL エンコード。認証は読み辞書の `PUT` / `DELETE` と同じ（管理のトークンか、`dictionary:write` を持つ発行トークン。権限の無い発行トークンは 401）。
+
+`PUT` の本文（未知のキーは 400）。**1 件まるごと置き換える**（省いた項目は消える。`zenTts` を持つ語を `zenTts` なしで `PUT` すると `zenTts` は消える）。
+
+```json
+{ "reading": "アシタ", "accent": 3, "zenTts": { "contour": [0, 1, 0] }, "note": "「あす」と読ませない", "context": "明日は晴れ" }
+```
+
+- `reading`: 必須。かな（カタカナ・ひらがな・長音符「ー」）だけ、1〜100 字。それ以外は 400（`field: "reading"`、`reading must be kana`）。
+- `accent`、`zenTts`、`note` は[アクセント辞書](#アクセント辞書)の表のとおり。`note` は辞書に保存し、変更履歴の `note` にも入る。
+- `context`: 変更履歴にだけ残す（辞書には保存しない）。`note`・`context` の検査は読み辞書の `PUT` と同じ（200 字まで、制御文字は 400）。ログには出さない。
+- 500 語まで。超える新しい語は 400（`field` なし、`too many accent entries (up to 500)`）。既存の語の更新は通る。
+
+`PUT` の応答:
+
+```json
+{ "entry": { "surface": "明日", "reading": "アシタ", "accent": 3, "note": "「あす」と読ませない" }, "previous": null, "shadowedByReading": null }
+```
+
+- `entry`: 保存した 1 件（`surface` は NFKC にした形）。`previous`: 直前の 1 件まるごと（無ければ `null`）。
+- `shadowedByReading`: 読み辞書（組み込み + ユーザー）に同じ語があれば、その読み（文字列）。無ければ `null`。読み辞書が先に当たるため、この登録は効かない。自動では消さないので、どちらかを消す。
+
+`DELETE` は本文を取らない。アクセント辞書に無い語は 404。応答は `GET /v1/accents` と同じ形に `previous`（消した 1 件まるごと）を足したもの。
+
+成功した `PUT` / `DELETE` は 1 回ごとに変更履歴に 1 件足す（`kind: "accent"`。404・400 では足さない）。
+
 ### GET /v1/admin/dictionary/history
 
 辞書の変更履歴。新しい順。認証は `PUT` / `DELETE /v1/admin/dictionary/{surface}` と同じ（管理のトークンか、`dictionary:write` を持つ発行トークン）。
 
 - `limit`: 1〜200（既定 50）。範囲外・整数でなければ 400（`field: "limit"`）。
-- `kind`: `reading` / `accent`（省略は全部）。ほかは 400（`field: "kind"`）。今は `reading` だけが記録される。
+- `kind`: `reading`（読み辞書）/ `accent`（アクセント辞書）（省略は全部）。ほかは 400（`field: "kind"`）。
 
 ```json
 {
@@ -448,6 +492,15 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 - `action`: `set`（追加・更新）/ `delete`。`reading`: `set` の新しい読み（`delete` は `null`）。`previous`: 直前のユーザー辞書の読み（無ければ `null`）。
 - `actor`: 発行トークンで変えたら `{ "type": "token", "id", "label" }`、それ以外（環境変数のトークン・認証なしの構成）は `{ "type": "admin" }`。`via`: `http`。
 - `note`・`context` は付けたときだけ。履歴は新しい 1,000 件まで残る。
+- `kind: "accent"` の行は、`reading` の代わりに `value`（`set` の新しい 1 件まるごと。`delete` は `null`）を持ち、`previous` は直前の 1 件まるごと（無ければ `null`）。
+
+```json
+{
+  "id": "1b7f0c22d9e4", "at": "2026-12-01T03:05:00Z", "kind": "accent", "action": "set", "surface": "明日",
+  "value": { "surface": "明日", "reading": "アシタ", "accent": 3 }, "previous": { "surface": "明日", "reading": "アス" },
+  "actor": { "type": "admin" }, "via": "http"
+}
+```
 
 ### GET /v1/admin/tokens
 
@@ -505,6 +558,21 @@ curl -sS -X POST http://127.0.0.1:8710/v1/synthesize \
 音声キャッシュを全部消す。`204`。
 
 ---
+
+## アクセント辞書
+
+語ごとに、読み（かな）・アクセント型と、エンジン別の細かい設定を登録する（データディレクトリの `accents.json`）。
+**今は保存と管理だけで、合成には使わない**（合成への適用は #50）。
+
+| 項目 | 型 | 説明 |
+|---|---|---|
+| `surface` | string | 語（100 字まで。検査は読み辞書の語と同じ）。同じ語の判定は読み辞書と同じ（NFKC + 大文字小文字を同一視） |
+| `reading` | string | 読み。かなだけ、1〜100 字 |
+| `accent` | integer | 0〜100。何拍目の後で下がるか（0 = 平板、1 = 頭高）。省略はモデル任せ |
+| `note` | string | メモ（200 字まで） |
+| `zenTts` | object | zen-tts だけが使う細かい形状。`phrase`（`split` / `join`）・`strength`（0〜2）・`contour`（拍ごと、-3〜3 の配列）・`pitch`（-24〜24 の配列）・`length`（0.1〜10 の配列）。範囲は `zenTts.accentDict` の各項目と同じ。未知のキーは 400。空なら省く |
+
+読み辞書との使い分け: カタカナで直せる英字の語は読み辞書、漢字の読み分け・アクセントはアクセント辞書。同じ語を両方に入れない（読み辞書が先に当たり、アクセント辞書の登録は効かない。`shadowedByReading` で分かる）。
 
 ## 読み辞書の規則
 

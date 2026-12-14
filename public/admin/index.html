@@ -133,6 +133,29 @@
       <ul class="list dict" id="dict"></ul>
     </section>
 
+    <section class="card" id="accent-card">
+      <h2>アクセント辞書</h2>
+      <p class="muted small">漢字の読み分けやアクセントを登録します。登録した語は、合成のときにエンジンへ渡されます。（合成への反映は次の更新で有効になります）</p>
+      <form id="accent-form" class="stack">
+        <div class="grid two">
+          <label class="field"><span>語</span><input id="accent-surface" required autocomplete="off" autocapitalize="off"></label>
+          <label class="field"><span>読み（かな）</span><input id="accent-reading" required autocomplete="off"></label>
+        </div>
+        <div class="grid two">
+          <label class="field">
+            <span>アクセント型（0〜100）</span>
+            <input id="accent-type" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="空欄 = おまかせ" autocomplete="off">
+            <span>0 = 平板、1 = 頭高、n = n 拍目の後で下がる</span>
+          </label>
+          <label class="field"><span>メモ</span><input id="accent-note" maxlength="200" autocomplete="off"></label>
+        </div>
+        <div class="row"><button type="submit">登録</button></div>
+      </form>
+      <p class="msg" id="accent-msg" role="status"></p>
+      <h3>登録済み</h3>
+      <ul class="list" id="accents"></ul>
+    </section>
+
     <section class="card" id="history-card">
       <h2>辞書の変更履歴</h2>
       <p class="msg" id="history-msg" role="status"></p>

@@ -325,6 +325,24 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '421':
           $ref: '#/components/responses/MisdirectedRequest'
+  /v1/accents:
+    get:
+      operationId: getAccents
+      tags: [synthesis]
+      summary: アクセント辞書（保存と管理だけ。合成への適用は #50）
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccentListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '421':
+          $ref: '#/components/responses/MisdirectedRequest'
   /mcp:
     post:
       operationId: mcp
@@ -667,6 +685,90 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DictionaryChangeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '421':
+          $ref: '#/components/responses/MisdirectedRequest'
+  /v1/admin/accents/{surface}:
+    parameters:
+      - name: surface
+        in: path
+        required: true
+        description: 語（URL エンコード）。同じ語の判定は NFKC + 大文字小文字の同一視
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 100
+    put:
+      operationId: putAccent
+      tags: [admin]
+      summary: アクセント辞書の語を追加・更新する（1 件まるごと置き換える）
+      description: |
+        管理のトークンのほか、dictionary:write の権限を持つ発行トークン（POST /v1/admin/tokens の scopes）でも通る（TTS_TOKEN が設定されているときだけ）。
+        省いた項目は消える（zenTts を持つ語を zenTts なしで PUT すると zenTts は消える）。
+        500 語まで。超える新しい語は 400（field なし、too many accent entries (up to 500)）。既存の語の更新は通る。
+        成功すると変更履歴に kind: accent で 1 件足す。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccentPut'
+      responses:
+        '200':
+          description: 保存した 1 件、直前の 1 件、読み辞書の同じ語の読み
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entry, previous, shadowedByReading]
+                properties:
+                  entry:
+                    $ref: '#/components/schemas/AccentEntry'
+                  previous:
+                    oneOf:
+                      - $ref: '#/components/schemas/AccentEntry'
+                      - type: 'null'
+                    description: 直前の 1 件まるごと（無ければ null）
+                  shadowedByReading:
+                    type: [string, 'null']
+                    description: 読み辞書（組み込み + ユーザー）に同じ語があればその読み（読み辞書が先に当たり、この登録は効かない）。無ければ null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '421':
+          $ref: '#/components/responses/MisdirectedRequest'
+    delete:
+      operationId: deleteAccent
+      tags: [admin]
+      summary: アクセント辞書の語を消す（無ければ 404）
+      description: |
+        認証は PUT と同じ。成功すると変更履歴に kind: accent で 1 件足す（404 では足さない）。本文は取らない。
+      responses:
+        '200':
+          description: 更新後のアクセント辞書と、消した 1 件（previous）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AccentListResponse'
+                  - type: object
+                    required: [previous]
+                    properties:
+                      previous:
+                        $ref: '#/components/schemas/AccentEntry'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1519,10 +1621,99 @@ components:
         previous:
           type: [string, 'null']
           description: 直前のユーザー辞書の読み（無ければ null。組み込み辞書の読みは入れない）
+    AccentZenTts:
+      type: object
+      additionalProperties: false
+      description: zen-tts だけが使う細かい形状（範囲は zenTts.accentDict の各項目と同じ）
+      properties:
+        phrase:
+          type: string
+          enum: [split, join]
+        strength:
+          type: number
+          minimum: 0
+          maximum: 2
+        contour:
+          type: array
+          items: { type: number, minimum: -3, maximum: 3 }
+        pitch:
+          type: array
+          items: { type: number, minimum: -24, maximum: 24 }
+        length:
+          type: array
+          items: { type: number, minimum: 0.1, maximum: 10 }
+    AccentEntry:
+      type: object
+      additionalProperties: false
+      required: [surface, reading]
+      properties:
+        surface:
+          type: string
+          maxLength: 100
+          description: 語（NFKC にした形）
+        reading:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '^[\p{Script=Katakana}\p{Script=Hiragana}ー]+$'
+        accent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: 何拍目の後で下がるか（0 = 平板、1 = 頭高）。無ければモデル任せ
+        note:
+          type: string
+          maxLength: 200
+        zenTts:
+          $ref: '#/components/schemas/AccentZenTts'
+    AccentPut:
+      type: object
+      additionalProperties: false
+      required: [reading]
+      properties:
+        reading:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '^[\p{Script=Katakana}\p{Script=Hiragana}ー]+$'
+          description: かな（カタカナ・ひらがな・ー）だけ。それ以外は 400（reading must be kana）
+        accent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        zenTts:
+          $ref: '#/components/schemas/AccentZenTts'
+        note:
+          type: string
+          maxLength: 200
+          description: 辞書に保存するメモ（変更履歴の note にも入る）。検査は ReadingPut の note と同じ
+        context:
+          type: string
+          maxLength: 200
+          description: 変更履歴にだけ残す（辞書には保存しない）。検査は note と同じ
+    AccentListResponse:
+      type: object
+      required: [version, entries]
+      properties:
+        version:
+          type: string
+          description: 中身（全件）の sha256
+          pattern: '^[0-9a-f]{64}$'
+        entries:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/AccentEntry'
+              - type: object
+                required: [shadowedByReading]
+                properties:
+                  shadowedByReading:
+                    type: [string, 'null']
+                    description: 読み辞書（組み込み + ユーザー）に同じ語があればその読み。無ければ null
     DictionaryHistoryEntry:
       type: object
       additionalProperties: false
-      required: [id, at, kind, action, surface, reading, previous, actor, via]
+      required: [id, at, kind, action, surface, previous, actor, via]
       properties:
         id:
           type: string
@@ -1541,10 +1732,18 @@ components:
           type: string
         reading:
           type: [string, 'null']
-          description: set の新しい読み。delete は null
+          description: kind が reading のときだけ。set の新しい読み。delete は null
+        value:
+          oneOf:
+            - $ref: '#/components/schemas/AccentEntry'
+            - type: 'null'
+          description: kind が accent のときだけ。set の新しい 1 件まるごと。delete は null
         previous:
-          type: [string, 'null']
-          description: 直前のユーザー辞書の読み（無ければ null）
+          oneOf:
+            - type: string
+            - $ref: '#/components/schemas/AccentEntry'
+            - type: 'null'
+          description: reading は直前のユーザー辞書の読み、accent は直前の 1 件まるごと（無ければ null）
         actor:
           oneOf:
             - type: object

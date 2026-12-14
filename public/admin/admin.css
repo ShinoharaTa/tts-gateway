@@ -94,7 +94,7 @@ main {
   .two { grid-template-columns: 1fr; }
 }
 
-.field { display: grid; gap: 4px; min-width: 0; }
+.field { display: grid; gap: 4px; min-width: 0; align-content: start; }
 .field > span { font-size: 13px; color: var(--muted); }
 
 input, select, textarea {
@@ -153,6 +153,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; }
 .msg:empty { display: none; }
 .msg.error { color: var(--danger); }
 .msg.ok { color: var(--ok); }
+.warn { color: var(--warn); }
 
 .stats {
   display: grid;
