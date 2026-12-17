@@ -28,6 +28,7 @@
 | `LOG_FORMAT` | `text` | `text`（`<msg> key=value ...`。時刻・レベルは付けない）/ `json`（1 行 1 JSON。`time`・`level`・`service`・`env`・`msg` とフィールド）。ほかの値は起動時エラー。debug・info は stdout、warn・error は stderr |
 | `SERVICE_NAME` | `tts-gateway` | json ログの `service` |
 | `APP_ENV` | （無し） | json ログの `env`（空なら出さない） |
+| `TTS_UID`・`TTS_GID` | `1000`・`1000` | コンテナのエントリポイント（`deploy/docker/entrypoint.sh`）だけが読む。root で起動されたとき、`TTS_DATA_DIR`・`TTS_CACHE_DIR` の所有者をこの uid / gid に整え、この uid / gid に落として起動する。0 と数字以外は起動時エラー。アプリ本体と systemd では使わない |
 
 例は [`.env.example`](../.env.example)。
 
