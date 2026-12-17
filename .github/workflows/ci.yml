@@ -78,7 +78,7 @@ jobs:
         run: |
           dir=$(mktemp -d)
           sudo chown 0:0 "$dir"
-          docker run -d --name tts-root -p 127.0.0.1:8711:8710 -v "$dir":/data -e TTS_TOKEN "$IMAGE"
+          docker run -d --name tts-root -p 127.0.0.1:8711:8711 -v "$dir":/data -e TTS_TOKEN -e TTS_PORT=8711 "$IMAGE"
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8711/health/ready -o /dev/null && break; sleep 1; done
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8711/health/ready)" = 200
           stat -c '%u' "$dir"
@@ -87,7 +87,7 @@ jobs:
       - name: Runs with an arbitrary uid and gid 0
         run: |
           docker volume create tts-data-uid
-          docker run -d --name tts-uid --user 12345:0 -p 127.0.0.1:8712:8710 -v tts-data-uid:/data -e TTS_TOKEN "$IMAGE"
+          docker run -d --name tts-uid --user 12345:0 -p 127.0.0.1:8712:8712 -v tts-data-uid:/data -e TTS_TOKEN -e TTS_PORT=8712 "$IMAGE"
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8712/health/ready -o /dev/null && break; sleep 1; done
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8712/health/ready)" = 200
           curl -fsS -X PUT -H "Authorization: Bearer $TTS_TOKEN" -H 'Content-Type: application/json' \
