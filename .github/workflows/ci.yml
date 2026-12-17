@@ -121,3 +121,31 @@ jobs:
           cat logs-1.txt logs-2.txt
           cat logs-1.txt logs-2.txt | jq -e -s 'length > 0 and all(.[]; .time and .level and .service == "tts-gateway" and .env == "ci" and .msg)'
           ! grep -q "$TTS_TOKEN" logs-1.txt logs-2.txt
+
+  # main への push のときだけ、テストとコンテナの確認が通った後に GHCR へ出す（DEPLOYMENT.md）。
+  # Proxmox VE は registry の認証に未対応なので、パッケージは public にしておく。
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, docker]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/shinoharata/tts-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build
+        # linux/amd64 の単一 manifest（provenance の attestation を付けない。Proxmox の取り込みで混ざらないように）
+        run: |
+          docker buildx build --platform linux/amd64 --provenance=false --load \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.revision="${{ github.sha }}" \
+            --label org.opencontainers.image.licenses=MIT \
+            -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" .
+      - name: Push
+        run: |
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"

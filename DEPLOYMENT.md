@@ -21,7 +21,7 @@ systemd で直接動かす方法は [docs/deployment.md](docs/deployment.md)、�
 ghcr.io/shinoharata/tts-gateway:<タグ>
 ```
 
-- タグは commit の SHA（40 桁）と `latest`。`main` への push で GitHub Actions がビルドして GHCR に出します（#56）。
+- タグは commit の SHA（40 桁）と `latest`。`main` への push のたびに、GitHub Actions（`.github/workflows/ci.yml` の `publish` ジョブ）がテストとコンテナの確認の後にビルドして GHCR に出します。PR では出しません。
 - プラットフォームは `linux/amd64` だけです。
 - **本番では SHA タグを使ってください。** `latest` は `main` が進むたびに指す先が変わります。
 - イメージの中身: `/app` にアプリ（`src`・`catalog`・`dict`・`public`・依存）、ffmpeg、curl、エントリポイント `/app/deploy/docker/entrypoint.sh`。
