@@ -1,4 +1,4 @@
-# イメージに入れるのは package*.json・src・catalog・dict・public・LICENSE・THIRD_PARTY_NOTICES.md だけ
+# イメージに入れるのは package*.json・src・catalog・dict・public・LICENSE・THIRD_PARTY_NOTICES.md・deploy/docker/entrypoint.sh だけ
 .git
 .github
 .claude
@@ -6,6 +6,7 @@ node_modules
 test
 docs
 deploy
+!deploy/docker/entrypoint.sh
 openapi.yaml
 README*.md
 DEPLOYMENT.md

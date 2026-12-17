@@ -1,6 +1,6 @@
 # 運用
 
-コンテナ（Docker / Coolify）で動かす手順は [DEPLOYMENT.md](../DEPLOYMENT.md) にあります。ここは systemd で直接動かす場合です。
+コンテナ（Docker / Proxmox VE）で動かす手順は [DEPLOYMENT.md](../DEPLOYMENT.md) にあります。ここは systemd で直接動かす場合です。
 
 ## 速度とメモリの目安
 

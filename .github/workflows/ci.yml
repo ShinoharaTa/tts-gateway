@@ -44,7 +44,12 @@ jobs:
           docker inspect -f '{{.State.Health.Status}}' tts | grep -x healthy
       - name: Runs as non-root with ffmpeg
         run: |
-          test "$(docker exec tts id -u)" != 0
+          # エントリポイントは root で起動され、setpriv で uid 1000 に落として node に exec する（PID 1 が node）
+          docker exec tts sh -c 'command -v setpriv'
+          docker exec tts cat /proc/1/status | grep -E '^Uid:' | tee uid.txt
+          grep -Eq '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$' uid.txt
+          docker exec tts cat /proc/1/cmdline | tr '\0' ' ' | tee cmdline.txt; echo
+          grep -Eq '^node /app/src/cli.ts serve $' cmdline.txt
           curl -fsS -H "Authorization: Bearer $TTS_TOKEN" http://127.0.0.1:8710/v1/admin/status | tee status.json
           jq -e '.ffmpeg.available == true' status.json
       - name: HTTP API
@@ -69,6 +74,38 @@ jobs:
           docker run -d --name tts -p 127.0.0.1:8710:8710 -v tts-data:/data -e TTS_TOKEN -e APP_ENV=ci "$IMAGE"
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8710/health/ready -o /dev/null && break; sleep 1; done
           curl -fsS -H "Authorization: Bearer $TTS_TOKEN" http://127.0.0.1:8710/v1/dictionary | grep -q CiProbeWord
+      - name: Fixes the owner of a root-owned bind mount
+        run: |
+          dir=$(mktemp -d)
+          sudo chown 0:0 "$dir"
+          docker run -d --name tts-root -p 127.0.0.1:8711:8711 -v "$dir":/data -e TTS_TOKEN -e TTS_PORT=8711 "$IMAGE"
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8711/health/ready -o /dev/null && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8711/health/ready)" = 200
+          stat -c '%u' "$dir"
+          test "$(stat -c '%u' "$dir")" = 1000
+          docker rm -f tts-root
+      - name: Runs with an arbitrary uid and gid 0
+        run: |
+          docker volume create tts-data-uid
+          docker run -d --name tts-uid --user 12345:0 -p 127.0.0.1:8712:8712 -v tts-data-uid:/data -e TTS_TOKEN -e TTS_PORT=8712 "$IMAGE"
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8712/health/ready -o /dev/null && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8712/health/ready)" = 200
+          curl -fsS -X PUT -H "Authorization: Bearer $TTS_TOKEN" -H 'Content-Type: application/json' \
+            -d '{"reading":"シーアイ"}' http://127.0.0.1:8712/v1/admin/dictionary/CiProbeWord -o /dev/null
+          curl -fsS -H "Authorization: Bearer $TTS_TOKEN" http://127.0.0.1:8712/v1/dictionary | grep -q CiProbeWord
+          docker rm -f tts-uid
+          docker volume rm tts-data-uid
+      - name: Refuses TTS_UID=0 and a non-numeric TTS_UID
+        run: |
+          for uid in 0 abc; do
+            start=$(date +%s)
+            if timeout 30 docker run --rm -e TTS_TOKEN -e TTS_UID="$uid" "$IMAGE"; then
+              echo "started with TTS_UID=$uid"; exit 1
+            fi
+            took=$(( $(date +%s) - start ))
+            echo "TTS_UID=$uid refused in ${took}s"
+            test "$took" -lt 10
+          done
       - name: Stops on SIGTERM with exit code 0
         run: |
           start=$(date +%s)
