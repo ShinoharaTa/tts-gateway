@@ -81,6 +81,8 @@ ghcr.io/shinoharata/tts-gateway:<タグ>
 - 書き込みは一時ファイルに書いてから rename します。
 - **1 つの `/data` を複数のコンテナで同時に使わないでください**（動かすのは 1 台だけ）。
 - バックアップは `/data` を tar で固めるだけです（`models/` は取り直せるので、それ以外だけでも足ります）。復旧は同じ場所に戻して再起動します。
+- Proxmox VE のバックアップ（vzdump）に `/data` を含めるには、マウントポイントの `backup` を有効にします（rootfs 以外のマウントポイントの既定値は実機で確かめてください。`pct config <vmid>` の `mp0` に `backup=1` があるか）。
+- `/data` に **root で**ファイルを置くと（`pct enter` / `docker exec` からの展開や `models fetch`）、root の所有のまま残ります。エントリポイントが確かめるのは `/data` 自体の所有者だけなので、`/health/ready` は 200 のまま、そのファイルへの書き込みだけが失敗します。置いた後に `chown -R 1000:1000 /data` をしてください。
 
 ### 所有者と権限
 
@@ -126,7 +128,7 @@ ghcr.io/shinoharata/tts-gateway:<タグ>
 ```sh
 # TTS_TOKEN はホストの環境変数に入れておき、値をコマンドに書かない
 docker volume create tts-gateway-data
-docker run -d --name tts-gateway \
+docker run -d --name tts-gateway --restart unless-stopped \
   -p 127.0.0.1:8710:8710 \
   -v tts-gateway-data:/data \
   -e TTS_TOKEN \
@@ -175,22 +177,76 @@ Proxmox VE はイメージの設定を次のように CT に写します（Docke
    - `TTS_ALLOWED_HOSTS`（CT を叩く IP / 名前。下の注意）。
    - `TTS_ALLOW_CIDRS`（下の注意）、`APP_ENV`。
 
-   CLI なら `pct set <vmid> --env ...` です（複数の変数は NUL 区切り。書式は `pct(1)` を見てください）。
-4. **ネットワーク**: ホスト側の DHCP が自動で有効になります。アドレスを固定したいときは、DHCP サーバーで予約するか、静的 IP にします。
+   - **イメージ由来の変数（`PATH`・`TTS_HOSTS`・`TTS_DATA_DIR`・`TTS_CACHE_DIR` など）を消さずに、足してください。**
+     CT の環境変数は全体で 1 つの設定値で、`pct set <vmid> --env ...` は**全部を置き換えます**（コマンドラインからは複数の変数を渡せません）。CLI では入れず、UI で既存の変数を残して足します。
+   - イメージ由来の変数が消えると、保存先が `/data` ではなく rootfs の中になり、待ち受けが 127.0.0.1 だけになります。**CT の中からのヘルスチェックは 200 のままなので気づけません。** その状態で CT を作り直すと、声・辞書・トークンを失います。足した後に、下の「最初に確かめること」の 2 を必ず行ってください。
+   - 環境変数は CT の設定（`/etc/pve/lxc/<vmid>.conf`）に平文で入り、`pct config <vmid>` の出力にも出ます。トークンを入れた後は、出力を貼り付けたり共有したりしないでください。
+   - unprivileged の CT では、`TTS_UID`・`TTS_GID` は 65535 以下にします（CT に割り当てられる uid の範囲）。
+4. **ネットワーク**: ネットワークの設定はホスト側で行われます（host-managed が自動で有効になる）。アドレスは自動では付かないので、作成時に決めます。
+   - IPv4 は **DHCP か静的 IP を明示して選ぶ**（未設定だとアドレスが付きません）。`TTS_ALLOWED_HOSTS` に CT の IP を入れるので、静的 IP か、DHCP サーバーでの予約を勧めます。
+   - IPv6 で **SLAAC は選ばない**（host-managed では使えず、CT の起動に失敗します）。このアプリは IPv4（`0.0.0.0`）だけで待ち受けます。
 5. **`/data` の所有者**: 新しく作ったストレージのマウントポイントは CT 内の root の所有になります（一般的な挙動。実機では未確認）。エントリポイントが起動のたびに確かめて uid 1000 に変えるので、手で直す必要はありません。
    - **ホストのディレクトリを bind mount する場合**、unprivileged の CT では CT 内の root がホストの uid 100000（既定）なので、CT の中からは所有者を変えられません。ホスト側で `101000:101000`（CT 内の 1000 に当たる）に chown してください。
-6. CT を起動し、ヘルスチェックで確かめる。
+6. CT を起動し、下の「最初に確かめること」を順に行う。
+
+### 最初に確かめること
+
+実機では未確認の点があるので（[14](#14-未解決の課題)）、最初の CT では次を順に確かめてください。
+
+1. 起動の前に、CT の設定を見る（トークンを入れた後は値が出るので注意）。
 
    ```sh
-   pct start <vmid>
-   pct exec <vmid> -- curl -fsS http://127.0.0.1:8710/health/ready
+   pct config <vmid>
    ```
+
+   - `entrypoint` がエントリポイントと `node /app/src/cli.ts serve` になっている。
+   - `env` に `PATH`・`TTS_HOSTS`・`TTS_DATA_DIR` が残っている。
+   - `mp0` が `mp=/data`、`unprivileged: 1`、`net0` にアドレスの指定がある。
+2. 起動して、プロセスと環境変数（名前だけ）を見る。
+
+   ```sh
+   pct start <vmid> --debug
+   pct status <vmid>
+   # PID 1 が uid 1000 の node であること
+   pct exec <vmid> -- sh -c 'grep -E "^(Uid|Gid):" /proc/1/status; tr "\0" " " </proc/1/cmdline; echo'
+   # 環境変数の名前（値は出さない）。TTS_DATA_DIR・TTS_HOSTS・TTS_TOKEN があること
+   pct exec <vmid> -- sh -c 'tr "\0" "\n" </proc/1/environ | cut -d= -f1'
+   ```
+3. ディレクトリの所有者と、名前解決を見る。
+
+   ```sh
+   pct exec <vmid> -- stat -c '%u:%g %a %n' /data /cache /tmp
+   pct exec <vmid> -- cat /etc/resolv.conf
+   ```
+4. ヘルスチェック。CT の中からと、LAN から（`TTS_ALLOWED_HOSTS` に入れる前は 421、入れた後は 200）。
+
+   ```sh
+   pct exec <vmid> -- curl -fsS http://127.0.0.1:8710/health/ready
+   curl -i http://<CT の IP>:8710/health
+   ```
+5. 声を 1 つ追加して（下の「最初の起動の後」）、wav と mp3 で合成する。そのあと **`/data` に書かれていること**を確かめる。
+
+   ```sh
+   pct exec <vmid> -- ls /data          # models/・models.json がある
+   ```
+6. 止めて起動し直し、声と辞書が残っていることを確かめる。
+
+   ```sh
+   time pct shutdown <vmid>             # 10 秒程度で止まる
+   pct start <vmid>
+   ```
+
+### 落ちたとき
+
+- node が CT の PID 1 なので、**プロセスが終わると CT ごと止まります**。`TTS_TOKEN` の入れ忘れ（起動を拒否する）や、未捕捉の例外でも同じです。CT の側に、自動で起動し直す仕組みは確認できていません。外からのヘルスチェック（[6](#6-ヘルスチェック)）で監視し、止まっていたら `pct start` してください。ホストの起動時に上げるには CT の「Start at boot」を有効にします。
+- 起動しない理由は `pct start <vmid> --debug` の出力で調べます。アプリの標準出力がそこに出るか、ほかにどこに残るか（`journalctl -u pve-container@<vmid>`、`pct console <vmid>`）は未確認です。
 
 ### Host ヘッダと接続元の制限
 
 - `Host` ヘッダで許されるのは `127.0.0.1:<port>`・`localhost:<port>` と `TTS_ALLOWED_HOSTS` だけです。
   **CT を IP:ポートや DNS 名で叩くなら、その IP / 名前を `TTS_ALLOWED_HOSTS` に入れてください**（入れないと 421）。ポートは問いません。
-- CT では接続元のアドレスが直接見えます。イメージの既定の `TTS_ALLOW_CIDRS` はプライベートアドレス全部を許すので、自分の LAN（と必要なら tailnet）に絞ることを勧めます。
+- CT では接続元のアドレスが直接見えます。イメージの既定の `TTS_ALLOW_CIDRS` はプライベートアドレス全部を許すので、自分の LAN に絞ることを勧めます。
+  Tailscale の tailnet（`100.64.0.0/10`）は既定に入っていません。tailnet から直接つなぐなら足してください。
 - どの経路でも `TTS_TOKEN` は必須のままにしてください。
 
 ### 最初の起動の後（声の追加）
@@ -223,12 +279,20 @@ Proxmox VE はイメージの設定を次のように CT に写します（Docke
 CT のイメージは入れ替えられません。新しいイメージで CT を作り直し、データのマウントポイントを付け替えます（Proxmox VE の文書にこの手順はありません）。
 
 1. 新しい SHA タグのイメージを取得する。
-2. 新しい CT を作る（`/data` のマウントポイントは 5 で旧 CT から移す）。
-3. 環境変数を入れ直す（CT の設定はイメージから毎回作られるので、旧 CT の値は引き継がれない）。
+2. 新しい CT を作る。**新しい CT には `mp0` を付けない**（`/data` のマウントポイントは 5 で旧 CT から移す）。旧 CT と同じノードに作る。
+3. 環境変数を入れ直す（CT の設定はイメージから毎回作られるので、旧 CT の値は引き継がれない。入れ方の注意は [9](#9-proxmox-ve-で動かすct)）。
 4. 旧 CT を止める: `pct shutdown <旧 vmid>`（SIGTERM。アプリは 10 秒以内に終わる。`pct shutdown` の既定の待ちは 60 秒）。
-5. データを移す: `pct move-volume <旧 vmid> mp0 <新 vmid> mp0`。
-6. 新 CT を起動し、ヘルスチェックで確かめる。合成も 1 回試す。
-7. 問題が無ければ旧 CT を消す。
+5. データを移す。
+
+   ```sh
+   pct move-volume <旧 vmid> mp0 --target-vmid <新 vmid> --target-volume mp0
+   pct config <旧 vmid>     # mp0 が無くなっている
+   pct config <新 vmid>     # mp0 が mp=/data で付いている
+   ```
+
+   前提: 新旧の CT が同じノードにある、旧 CT が止まっている、`mp0` を含むスナップショットが旧 CT に無い、旧 CT に protection が付いていない、新 CT の `mp0` が空いている。
+6. 新 CT を起動し、ヘルスチェックで確かめる。合成も 1 回試し、声と辞書が見えることを確かめる。
+7. 問題が無ければ旧 CT を消す。**消す前に、`pct config <旧 vmid>` に `mp0` が残っていないことをもう一度確かめる**（残ったまま消すと `/data` も消えます）。
 
 - **ロールバック**は、前の SHA タグで同じ手順を行います（`/data` の形式はこれまでの版の間で互換。[7](#7-db-マイグレーション)）。
 - 新旧の CT で同じ `/data` を同時に使わないでください（4 で止めてから 5 で移す）。
@@ -249,7 +313,7 @@ Proxmox VE は registry の認証ができないので、パッケージを publ
 stdout（`debug`・`info`）と stderr（`warn`・`error`）に JSON を 1 件 1 行で出します。アプリから外へは送りません（ログ収集の仕組みに任せる）。
 
 ```json
-{"time":"2026-01-01T00:00:00.000Z","level":"info","service":"tts-gateway","env":"production","msg":"request","requestId":"…","method":"POST","path":"/v1/synthesize","status":200,"durationMs":412,"remote":"10.0.1.5","bytes":48213}
+{"time":"2026-01-01T00:00:00.000Z","level":"info","service":"tts-gateway","env":"production","msg":"request","requestId":"…","method":"POST","path":"/v1/synthesize","status":200,"durationMs":412,"remote":"192.0.2.10","bytes":48213}
 ```
 
 - 共通の項目: `time`（UTC）、`level`、`service`（`SERVICE_NAME`）、`env`（`APP_ENV`。空なら無し）、`msg`。
@@ -329,7 +393,14 @@ systemd で動かしている現行（[docs/deployment.md](docs/deployment.md)�
      # Docker の場合（コンテナを止めた状態で）
      docker run --rm -v tts-gateway-data:/data -v "$PWD":/in:ro busybox \
        sh -c 'tar -C /data -xzf /in/tts-gateway-data.tgz && chown -R 1000:1000 /data'
+     # Proxmox VE の場合（CT を止めた状態で、ホストから。CT の中に tar は要らない）
+     pct mount <vmid>                                   # rootfs とマウントポイントを /var/lib/lxc/<vmid>/rootfs に付ける
+     tar -C /var/lib/lxc/<vmid>/rootfs/data -xzf tts-gateway-data.tgz
+     chown -R 101000:101000 /var/lib/lxc/<vmid>/rootfs/data   # unprivileged の CT 内の 1000:1000（既定の対応）
+     pct unmount <vmid>
      ```
+
+     Proxmox VE の手順は実機では未確認です。展開した後、`pct exec <vmid> -- stat -c '%u:%g' /data/models.json` が `1000:1000` になることを確かめてください。
 3. 新しい環境で合成を試す（`POST /v1/synthesize` を wav と mp3 で）。
 4. 利用側のプロジェクトの接続先とトークンを新しい環境に変える。
 5. 現行サーバーのログで、要求が来なくなったことを確かめる。
@@ -343,6 +414,9 @@ systemd で動かしている現行（[docs/deployment.md](docs/deployment.md)�
 - Proxmox VE の OCI イメージからのアプリケーションコンテナは technology preview です。
 - Proxmox VE のアプリケーションコンテナで、標準出力（ログ）がどこに残るかは未確認です。
 - Proxmox VE の実機での起動と合成は未確認です。新しいマウントポイントの初期の所有者（CT 内の root になるか）も実機では未確認です。
+- unprivileged の CT の中で、エントリポイントの `chown` と `setpriv`（補助グループの消去）が通るかは実機では未確認です（CI は Docker で確かめている）。
+- 「Pull from OCI registry」が GHCR のこのイメージ（Docker 形式の manifest）を受け付けるかは実機では未確認です。
+- プロセスが落ちたときに CT を自動で起動し直す方法、マウントポイントの `backup` の既定値、CT の設定のバックアップに環境変数（トークン）が含まれるかは未確認です。
 - このリポジトリの開発サーバーには Docker が無く、イメージのビルドとコンテナでの動作は GitHub Actions（`.github/workflows/ci.yml`）で確かめています。CI は重みを取得しないので、**コンテナ内での実際の合成は最初のデプロイで確かめる必要があります**（メモリ・速度の実測も）。
 - Cloudflare Access の JWT 検証は実装していません（トークンの二重入力が残る）。
 - 管理 API に読み取り専用の権限がありません。
